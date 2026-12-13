@@ -1,5 +1,6 @@
-const URL =
-  "https://script.google.com/macros/s/AKfycbxSZ3Qf_ujTdj93jTyseJiLevwzxsCuVALAft1WuzgEihTQ6OQLf-uHrFZ0iPJzwh5V/exec";
+import { SCHOOL_CONFIG } from "./schoolConfig";
+
+const URL = SCHOOL_CONFIG.appsScriptUrl;
 
 /**
  * Send an action to Google Apps Script. Keep the existing POST payload unchanged.

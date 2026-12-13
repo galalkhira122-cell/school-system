@@ -24,11 +24,16 @@ import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 
 import { callAPI } from "../api";
+import { SCHOOL_CONFIG } from "../schoolConfig";
 
-// ضع هنا رابط صورة شعار المدرسة المباشر (PNG أو JPG) ليظهر في ترويسة PDF.
-const SCHOOL_LOGO_URL = "https://i.postimg.cc/VsMM74cg/Picture1.png";
+// School logo and official header are controlled centrally by schoolConfig.js / .env
 
-function Reports(){
+import {exportMonthlyPdf} from "./historicalPdf";
+import HistoricalReports, {whatsappReport} from "./HistoricalReports";
+
+function Reports({user}){
+  const [phones,setPhones]=useState({});
+  useEffect(()=>{callAPI("getParentPhones").then(x=>{if(x.success)setPhones(x.phones||{});}).catch(()=>{});},[]);
 
   const [reportType,setReportType] = useState("daily");
   const [date,setDate] = useState("");
@@ -279,6 +284,9 @@ function Reports(){
       showMessage("لا توجد بيانات للتصدير","warning");
       return;
     }
+    if(reportType === "monthly"){ 
+      try{await exportMonthlyPdf(rows,(months.find(m=>m.value===month)||{}).label||month,selectedClass==="all"?"كل الفصول":selectedClass);showMessage("تم تصدير PDF بنجاح");}catch(e){showMessage(e.message||"تعذر تصدير PDF","error");}return;
+    }
     let container;
     try{
       container = document.createElement("div");
@@ -307,17 +315,17 @@ function Reports(){
         const headers = ["رقم الجلوس","اسم الطالبة","الفصل","عدد أيام الغياب (غ)","عدد أيام مرضي","تواريخ وحالات الغياب"];
         tableHtml = `<table style="width:100%;border-collapse:collapse;font-size:18px;font-family:Cairo,sans-serif;direction:rtl"><thead><tr>${headers.map(h=>`<th style="border:1px solid #333;padding:8px;background:#e5e7eb;text-align:center">${h}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${[r.seat||"",r.name||"",r.className||"",r.totalAbsence||0,r.totalSick||0,r.statusDetails||r.dates||""].map(v=>`<td style="border:1px solid #333;padding:8px;text-align:center;vertical-align:middle">${v}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
       }
-      const logoMarkup = SCHOOL_LOGO_URL && SCHOOL_LOGO_URL !== "PASTE_DIRECT_SCHOOL_LOGO_IMAGE_URL_HERE"
-        ? `<img src="${SCHOOL_LOGO_URL}" alt="شعار المدرسة" crossorigin="anonymous" style="display:block;width:125px;height:125px;object-fit:contain;margin:auto" />`
+      const logoMarkup = SCHOOL_CONFIG.logoUrl
+        ? `<img src="${SCHOOL_CONFIG.logoUrl}" alt="شعار المدرسة" crossorigin="anonymous" style="display:block;width:125px;height:125px;object-fit:contain;margin:auto" />`
         : `<div style="width:125px;height:125px;margin:auto;display:flex;align-items:center;justify-content:center;text-align:center;border:2px dashed #94a3b8;color:#64748b;font-size:13px">ضع رابط<br/>شعار المدرسة</div>`;
       const officialHeader = reportType === "daily" ? `
         <div style="display:grid;direction:ltr;grid-template-columns:minmax(0,1fr) 150px minmax(0,1fr);gap:18px;align-items:center;border-bottom:3px solid #555;padding-bottom:18px;margin-bottom:18px;width:100%;box-sizing:border-box">
           <div dir="ltr" style="text-align:left;font-size:18px;font-family:Cairo,sans-serif;line-height:1.8;font-weight:bold;unicode-bidi:embed">
-            <div>Ministry of Education</div><div>Central Unit of STEM Schools</div><div>Menofia STEM School</div>
+            <div>${SCHOOL_CONFIG.ministryEn}</div><div>${SCHOOL_CONFIG.centralUnitEn}</div><div>${SCHOOL_CONFIG.nameEn}</div>
           </div>
           <div style="text-align:center">${logoMarkup}</div>
           <div dir="rtl" style="text-align:right;font-size:18px;font-family:Cairo,sans-serif;line-height:1.8;font-weight:bold;unicode-bidi:embed">
-            <div>وزارة التربية والتعليم</div><div>الوحدة المركزية لمدارس المتفوقين والموهوبين</div><div>مدرسة المتفوقين في العلوم والتكنولوجيا بالمنوفية</div>
+            <div>${SCHOOL_CONFIG.ministryAr}</div><div>${SCHOOL_CONFIG.centralUnitAr}</div><div>${SCHOOL_CONFIG.nameAr}</div>
           </div>
         </div>` : "";
       container.innerHTML = `${officialHeader}<div style="direction:rtl;text-align:center"><h2 style="margin:8px 0 14px;font-size:24px;font-family:Cairo,sans-serif">${title}</h2><div style="display:flex;justify-content:space-between;font-size:18px;font-family:Cairo,sans-serif;font-weight:bold;margin-bottom:18px"><span>الفصل: ${classText}</span><span>${periodText}</span></div></div>${tableHtml}<div style="margin-top:48px;text-align:left;direction:rtl;font-size:18px;font-family:Cairo,sans-serif;font-weight:bold">مدير المدرسة<div style="height:90px"></div></div>`;
@@ -365,6 +373,7 @@ function Reports(){
           0
         );
 
+  const whatsappColumn = {field:"whatsapp",headerName:"واتساب",width:120,sortable:false,renderCell:({row})=><Button color="success" onClick={()=>whatsappReport(row,reportType==="daily"?`غياب بتاريخ ${row.date}`:`عدد أيام الغياب: ${row.totalAbsence}\n${row.statusDetails||row.dates}`,phones)}>واتساب</Button>};
   const dailyColumns = [
     { field:"seat", headerName:"رقم", width:90 },
     { field:"name", headerName:"اسم الطالبة", flex:1, minWidth:220 },
@@ -658,8 +667,8 @@ function Reports(){
             rows={rows}
             columns={
               reportType === "daily"
-                ? dailyColumns
-                : monthlyColumns
+                ? [...dailyColumns,whatsappColumn]
+                : [...monthlyColumns,whatsappColumn]
             }
             pageSize={10}
             rowsPerPageOptions={[10,20,50]}
@@ -668,6 +677,7 @@ function Reports(){
         </div>
       </Paper>
 
+      <HistoricalReports classes={classes} user={user} phones={phones}/>
       <Snackbar
         open={Boolean(msg)}
         autoHideDuration={3000}

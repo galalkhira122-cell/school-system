@@ -391,7 +391,7 @@ function Layout({ user, logout, settings }){
             path="/reports"
             element={
               canAccess("reports")
-                ? <Reports />
+                ? <Reports user={user} />
                 : <Dashboard />
             }
           />
