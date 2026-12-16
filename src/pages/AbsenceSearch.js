@@ -1,3 +1,5 @@
+import {reportWorkbook} from "./reportWorkbook";
+import {exportPagedPdf} from "./historicalPdf";
 import React,{ useRef, useState } from "react";
 
 import {
@@ -19,8 +21,8 @@ import {
 
 import { DataGrid } from "@mui/x-data-grid";
 
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
+
+
 
 import { callAPI } from "../api";
 
@@ -255,225 +257,15 @@ function AbsenceSearch(){
 
   }
 
-  async function exportPDF(){
-
-    if(rows.length === 0){
-
-      showMessage(
-        "لا توجد بيانات للتصدير",
-        "warning"
-      );
-
-      return;
-
-    }
-
+  async function exportSearch(excel){
+    if(!rows.length)return showMessage("لا توجد بيانات للتصدير","warning");
+    const header=["رقم الجلوس","اسم الطالب","الفصل","أيام الغياب","تواريخ الغياب"];
+    const data=rows.map(r=>[r.seat,r.name,r.className,r.totalAbsence,r.details]);
+    const title="حصر غياب الطلاب • شهر "+month;
     try{
-
-      const container =
-        document.createElement("div");
-
-      container.style.position = "absolute";
-      container.style.left = "-9999px";
-      container.style.top = "0";
-      container.style.width = "1200px";
-      container.style.padding = "25px";
-      container.style.background = "#ffffff";
-      container.style.direction = "rtl";
-      container.style.fontFamily = "Arial, Tahoma, sans-serif";
-      container.style.color = "#111827";
-
-      const tableRows =
-        rows.map(r=>[
-          r.seat || "",
-          r.name || "",
-          r.className || "",
-          r.totalAbsence || 0,
-          r.details || ""
-        ]);
-
-      container.innerHTML = `
-        <div style="width:100%;direction:rtl;text-align:right;">
-
-          <h2 style="
-            text-align:center;
-            margin:0 0 14px 0;
-            font-size:26px;
-            color:#0f172a;
-          ">
-            تقرير حصر الغياب
-          </h2>
-
-          <div style="
-            display:flex;
-            justify-content:space-between;
-            margin-bottom:16px;
-            font-size:16px;
-            font-weight:bold;
-          ">
-            <div>عدد النتائج: ${rows.length}</div>
-            <div>إجمالي الغياب: ${totalAbsence}</div>
-            <div>الشهر: ${month}</div>
-          </div>
-
-          <table style="
-            width:100%;
-            border-collapse:collapse;
-            font-size:14px;
-            direction:rtl;
-          ">
-
-            <thead>
-
-              <tr>
-
-                ${[
-                  "رقم الجلوس",
-                  "اسم الطالبة",
-                  "الفصل",
-                  "عدد الغياب",
-                  "تواريخ الغياب"
-                ].map(h=>`
-
-                  <th style="
-                    border:1px solid #333;
-                    padding:8px;
-                    background:#e5e7eb;
-                    text-align:center;
-                    font-weight:bold;
-                  ">
-                    ${h}
-                  </th>
-
-                `).join("")}
-
-              </tr>
-
-            </thead>
-
-            <tbody>
-
-              ${tableRows.map(row=>`
-
-                <tr>
-
-                  ${row.map(cell=>`
-
-                    <td style="
-                      border:1px solid #333;
-                      padding:8px;
-                      text-align:center;
-                      vertical-align:middle;
-                    ">
-                      ${cell}
-                    </td>
-
-                  `).join("")}
-
-                </tr>
-
-              `).join("")}
-
-            </tbody>
-
-          </table>
-
-        </div>
-      `;
-
-      document.body.appendChild(container);
-
-      const canvas =
-        await html2canvas(
-          container,
-          {
-            scale:2,
-            useCORS:true,
-            backgroundColor:"#ffffff"
-          }
-        );
-
-      document.body.removeChild(container);
-
-      const imgData =
-        canvas.toDataURL("image/png");
-
-      const pdf =
-        new jsPDF({
-          orientation:"landscape",
-          unit:"mm",
-          format:"a4"
-        });
-
-      const pageWidth =
-        pdf.internal.pageSize.getWidth();
-
-      const pageHeight =
-        pdf.internal.pageSize.getHeight();
-
-      const margin = 10;
-
-      const imgWidth =
-        pageWidth - margin * 2;
-
-      const imgHeight =
-        canvas.height * imgWidth / canvas.width;
-
-      let heightLeft = imgHeight;
-
-      let position = margin;
-
-      pdf.addImage(
-        imgData,
-        "PNG",
-        margin,
-        position,
-        imgWidth,
-        imgHeight
-      );
-
-      heightLeft -= pageHeight - margin * 2;
-
-      while(heightLeft > 0){
-
-        pdf.addPage();
-
-        position =
-          heightLeft - imgHeight + margin;
-
-        pdf.addImage(
-          imgData,
-          "PNG",
-          margin,
-          position,
-          imgWidth,
-          imgHeight
-        );
-
-        heightLeft -= pageHeight - margin * 2;
-
-      }
-
-      pdf.save(
-        "absence-search-report.pdf"
-      );
-
-      showMessage(
-        "تم تصدير PDF بنجاح",
-        "success"
-      );
-
-    }catch(error){
-
-      console.log(error);
-
-      showMessage(
-        "فشل تصدير PDF",
-        "error"
-      );
-
-    }
-
+     if(excel)await reportWorkbook(title,header,data,[15,32,10,14,68],"absence-search");
+     else await exportPagedPdf(data,month,"نتائج البحث",false,{header,title,widths:[10,25,8,11,46],filename:"absence-search-report"});
+    }catch(e){showMessage(e.message,"error");}
   }
 
   const totalAbsence =
@@ -744,7 +536,7 @@ function AbsenceSearch(){
               disabled={loading}
             >
               بحث
-            </Button>
+            </Button><Button onClick={()=>exportSearch(true)}>Excel</Button>
 
           </Grid>
 
@@ -774,7 +566,7 @@ function AbsenceSearch(){
               }}
               onClick={exportCSV}
             >
-              تصدير Excel / CSV
+              تصدير CSV
             </Button>
           </Grid>
 
@@ -787,7 +579,7 @@ function AbsenceSearch(){
                 height:"50px",
                 fontWeight:"bold"
               }}
-              onClick={exportPDF}
+              onClick={()=>exportSearch(false)}
             >
               تصدير PDF
             </Button>

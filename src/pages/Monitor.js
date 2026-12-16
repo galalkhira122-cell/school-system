@@ -1,3 +1,5 @@
+import {reportWorkbook} from "./reportWorkbook";
+import {exportPagedPdf} from "./historicalPdf";
 import React,{ useEffect, useRef, useState } from "react";
 
 import {
@@ -161,6 +163,17 @@ function Monitor(){
     }catch(e){setReport(null);showMessage(e.message||String(e),"error");}
     finally{setReportBusy(false);}
   }
+  async function exportTeacher(excel){
+    if(!report?.rows.length)return showMessage("لا توجد بيانات للتصدير","warning");
+    const header=["م","التاريخ","المعلم المسؤول","الفصل","السشن","الحالة","المعلم المسجل"];
+    const rows=report.rows.map((r,i)=>[i+1,r.date,r.teacher,r.className,r.session,r.status,r.actualTeacher]);
+    const title="تقرير تسجيل المعلمين "+(reportType==="daily"?"اليومي":"الأسبوعي");
+    const dates=report.dates.join("، ");
+    try{
+     if(excel)await reportWorkbook(title+" • "+dates,header,rows,[8,16,30,10,11,26,32],"teachers");
+     else await exportPagedPdf(rows,dates,"الكل",false,{header,title,filename:"teachers",widths:[5,13,20,8,8,22,24]});
+    }catch(e){showMessage(e.message,"error");}
+  }
   function printReport(){
     if(!report)return;
     const escape=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -300,7 +313,7 @@ function Monitor(){
             <Box sx={{overflowX:"auto",maxHeight:510}}><table style={{width:"100%",borderCollapse:"collapse",direction:"rtl"}}><thead><tr>{["التاريخ","المعلم المسؤول","الفصل","الجلسة","الحالة","المعلم المسجل فعليًا"].map(h=><th key={h} style={{padding:8,border:"1px solid #ddd"}}>{h}</th>)}</tr></thead><tbody>{report.rows.map((r,i)=><tr key={i} style={{background:r.status==="لم يسجل"?"#fee2e2":r.status==="سجل معلم آخر"?"#fef3c7":"transparent"}}>{[r.date,r.teacher,r.className,"Session "+r.session,r.status,r.actualTeacher].map((v,j)=><td key={j} style={{padding:8,border:"1px solid #ddd"}}>{v}</td>)}</tr>)}</tbody></table></Box>
           </>}
         </DialogContent>
-        <DialogActions><Button disabled={!report||reportBusy} onClick={printReport}>طباعة / PDF</Button><Button onClick={()=>setReportOpen(false)}>إغلاق</Button></DialogActions>
+        <DialogActions><Button disabled={!report||reportBusy} onClick={printReport}>طباعة</Button><Button disabled={!report||reportBusy} onClick={()=>exportTeacher(false)}>PDF</Button><Button disabled={!report||reportBusy} onClick={()=>exportTeacher(true)}>Excel</Button><Button onClick={()=>setReportOpen(false)}>إغلاق</Button></DialogActions>
       </Dialog>
 
       <Paper sx={{p:3,mb:3,border:"2px solid #1d4ed8",borderRadius:3}}>

@@ -70,7 +70,7 @@ function Students(){
     className:"",
     code:"",
     lang:"French",
-    section:""
+    religion:"",section:""
   });
 
   useEffect(()=>{
@@ -156,7 +156,7 @@ function Students(){
           className:s.class || s.className || "",
           code:s.code || "",
           lang:s.lang || "",
-          section:s.section || ""
+          religion:s.religion||"",section:s.section || ""
         }));
 
       setStudents(arr);
@@ -188,7 +188,7 @@ function Students(){
       className:selectedClass || "",
       code:"",
       lang:"French",
-      section:""
+      religion:"",section:""
     });
 
     setOpen(true);
@@ -206,7 +206,7 @@ function Students(){
       className:row.className,
       code:row.code,
       lang:row.lang || "French",
-      section:row.section || ""
+      religion:row.religion||"",section:row.section || ""
     });
 
     setOpen(true);
@@ -528,6 +528,7 @@ function Students(){
       width:110
     },
 
+    {field:"religion",headerName:"الديانة",width:115},
     {
       field:"actions",
       headerName:"إجراءات",
@@ -1101,6 +1102,11 @@ function Students(){
               </FormControl>
             </Grid>
 
+            <Grid item xs={12} md={6}><FormControl fullWidth>الديانة
+             <Select displayEmpty value={form.religion||""} onChange={e=>setForm({...form,religion:e.target.value})}>
+              <MenuItem value="">غير محددة</MenuItem><MenuItem value="مسلم">مسلم</MenuItem><MenuItem value="مسيحي">مسيحي</MenuItem>
+              {form.religion&&!["مسلم","مسيحي"].includes(form.religion)&&<MenuItem value={form.religion}>{form.religion}</MenuItem>}
+             </Select></FormControl></Grid>
           </Grid>
 
         </DialogContent>

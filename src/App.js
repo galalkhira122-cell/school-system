@@ -405,7 +405,7 @@ function Layout({ user, logout, settings }){
             }
           />
 
-          <Route path="/asc-settings" element={user?.role === "Admin" ? <AscSettings /> : <Dashboard />} />
+          <Route path="/asc-settings" element={user?.role === "Admin" ? <AscSettings user={user} /> : <Dashboard />} />
           <Route
             path="/users"
             element={

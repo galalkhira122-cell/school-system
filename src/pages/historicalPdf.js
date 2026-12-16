@@ -2,7 +2,7 @@ import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import {SCHOOL_CONFIG as school} from '../schoolConfig';
 
-async function exportPagedPdf(rows, period, className, monthly=false){
+export async function exportPagedPdf(rows, period, className, monthly=false,custom=null){
  const pdf=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
  const margin=8, w=pdf.internal.pageSize.getWidth()-2*margin, h=pdf.internal.pageSize.getHeight()-2*margin;
  const width=1400, height=Math.floor(width*h/w);
@@ -15,15 +15,15 @@ async function exportPagedPdf(rows, period, className, monthly=false){
   const header=el('div',root,undefined,{display:'grid',direction:'ltr',gridTemplateColumns:'1fr 110px 1fr',gap:'16px',alignItems:'center',borderBottom:'2px solid #333',paddingBottom:'10px',fontWeight:'700'});
   const en=el('div',header,undefined,{textAlign:'left'});[school.ministryEn,school.centralUnitEn,school.nameEn].forEach(t=>el('div',en,t));
   const logo=el('img',header,undefined,{width:'100px',height:'100px',objectFit:'contain'});logo.crossOrigin='anonymous';
-  if(school.logoUrl){await new Promise(resolve=>{logo.onload=resolve;logo.onerror=resolve;logo.src=school.logoUrl;setTimeout(resolve,4000);});if(!logo.naturalWidth)throw Error('تعذر تحميل شعار المدرسة؛ تحقق من رابط الشعار');}else{logo.style.visibility='hidden';}
+  if(school.logoUrl){await new Promise(resolve=>{logo.onload=resolve;logo.onerror=resolve;logo.src=school.logoUrl;setTimeout(resolve,4000);});if(!logo.naturalWidth)logo.style.visibility='hidden';}else{logo.style.visibility='hidden';}
   const ar=el('div',header,undefined,{direction:'rtl',textAlign:'right'});[school.ministryAr,school.centralUnitAr,school.nameAr].forEach(t=>el('div',ar,t));
-  el('h2',root,monthly?'تقرير الغياب الشهري':'التقرير التفصيلي للغياب حسب السشنات',{textAlign:'center',fontSize:'24px',margin:'8px 0'});
+  el('h2',root,custom?custom.title:monthly?'تقرير الغياب الشهري':'التقرير التفصيلي للغياب حسب السشنات',{textAlign:'center',fontSize:'24px',margin:'8px 0'});
   el('div',root,`الفترة: ${period}     |     الفصل: ${className}`,{textAlign:'center',fontWeight:'700',marginBottom:'10px'});
   const area=el('div',root,undefined,{flex:'1 1 0px',minHeight:'0',overflow:'hidden',paddingBottom:'6px',boxSizing:'border-box'});
   const table=el('table',area,undefined,{width:'100%',borderCollapse:'collapse',tableLayout:'fixed',textAlign:'center',fontSize:'18px'});
   const head=el('thead',table), tr=el('tr',head);
   const cellStyle={border:'1px solid #333',padding:'5px',verticalAlign:'middle',overflowWrap:'anywhere'};
-  (monthly?['م','رقم الجلوس','اسم الطالبة','الفصل','عدد أيام الغياب (غ)','عدد أيام مرضي','تواريخ وحالات الغياب']:['م','رقم الجلوس','الطالب','الفصل','التاريخ','S1','S2','S3','S4','S5','غائب']).forEach((v,i)=>el('th',tr,v,{...cellStyle,background:'#e5e7eb',width:(monthly?[4,8,25,7,10,10,36]:[4,9,30,9,13,5,5,5,5,5,10])[i]+'%'}));
+  (custom?custom.header:monthly?['م','رقم الجلوس','اسم الطالبة','الفصل','عدد أيام الغياب (غ)','عدد أيام مرضي','تواريخ وحالات الغياب']:['م','رقم الجلوس','الطالب','الفصل','التاريخ','S1','S2','S3','S4','S5','سشنات','غياب يوم']).forEach((v,i)=>el('th',tr,v,{...cellStyle,background:'#e5e7eb',width:(custom?custom.widths:monthly?[4,8,25,7,10,10,36]:[4,8,22,7,13,5,5,5,5,5,10,11])[i]+'%'}));
   const body=el('tbody',table);
   const footer=el('div',root,undefined,{height:'100px',flexShrink:'0',borderTop:'1px solid #555',paddingTop:'8px',boxSizing:'border-box'});
   el('div',footer,'مدير المدرسة',{textAlign:'left',fontWeight:'700',paddingLeft:'45px'});
@@ -31,14 +31,14 @@ async function exportPagedPdf(rows, period, className, monthly=false){
   if(document.fonts){await document.fonts.load('700 18px Cairo');await document.fonts.ready;}
   let index=0,page=0;
   while(index<rows.length){body.replaceChildren();let count=0;
-   while(index<rows.length){const r=rows[index], row=el('tr',body);(monthly?[index+1,r.seat,r.name,r.className,r.totalAbsence||0,r.totalSick||0,r.statusDetails||r.dates||'']:[index+1,r.seat,r.name,r.className,r.date,...r.sessions.map(s=>s||'—'),r.sessions.filter(s=>s==='غ').length]).forEach((v,i)=>el('td',row,String(v??''),{...cellStyle,color:i>=5&&i<=9&&v==='غ'?'#a00':'#111'}));
+   while(index<rows.length){const r=rows[index], row=el('tr',body);(custom?r:monthly?[index+1,r.seat,r.name,r.className,r.totalAbsence||0,r.totalSick||0,r.statusDetails||r.dates||'']:[index+1,r.seat,r.name,r.className,r.date,...r.sessions.map(s=>s||'—'),r.sessions.filter(s=>s==='غ').length,r.dailyAbsent?'نعم':'لا']).forEach((v,i)=>el('td',row,String(v??''),{...cellStyle,color:i>=5&&i<=9&&v==='غ'?'#a00':'#111'}));
     if(table.getBoundingClientRect().bottom>area.getBoundingClientRect().bottom-8){row.remove();if(!count)throw Error('يوجد صف أكبر من مساحة الصفحة');break;}index++;count++;
    }
    page++;pageLabel.textContent='صفحة '+page;
    const canvas=await html2canvas(root,{scale:2,useCORS:true,backgroundColor:'#ffffff'});
    if(page>1)pdf.addPage();pdf.addImage(canvas.toDataURL('image/png'),'PNG',margin,margin,w,canvas.height*w/canvas.width);
   }
-  pdf.save(monthly?'monthly-report.pdf':'historical-attendance.pdf');
+  pdf.save(custom?custom.filename+'.pdf':monthly?'monthly-report.pdf':'historical-attendance.pdf');
  }finally{root.remove();}
 }
 

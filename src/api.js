@@ -19,7 +19,14 @@ const MONITOR_READ_ACTIONS = new Set([
 ]);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+let verified=false;
 export async function callAPI(action, data = {}) {
+  if(!verified && /^(save|import|update|add|delete|clear|recalc)/i.test(action)){
+    const check=await requestAPI("checkSchoolV69",{});
+    if(check?.version!==6||!check.success)throw Error(check?.error||"حدّث كود المدرسة إلى V6 قبل الحفظ");
+    if(!check.advanced)throw Error("فعّل خدمة Google Sheets API في مشروع Apps Script");
+    verified=true;
+  }
   if (MONITOR_READ_ACTIONS.has(action)) {
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {

@@ -8,9 +8,9 @@ const ABSENCE_SHEET = "Sheet1";
 
 const USERS_SHEET = "Users";
 
-const FIRST_ROW = 2;
+const FIRST_ROW = 8;
 
-const BACKEND_VERSION = "2026-07-29-school-year-A3";
+const BACKEND_VERSION = "SCHOOL-V6.9";
 
 /************************************************
  * MAIN API
@@ -20,6 +20,7 @@ function doPost(e){
 
   try{
 
+    schoolBook69_();
     const body =
       JSON.parse(
         e.postData.contents
@@ -34,7 +35,11 @@ function doPost(e){
     let result = null;
 
     switch(action){
-case "getHistoricalSessions": result = historicalSessions_(data); break;
+case "checkSchoolV69": case "checkTestV6":result={success:true,version:6,advanced:typeof Sheets!=="undefined"};break;
+case "recalcV6":result=recalcV6_(data);break;
+case "getHistoricalSessions": result = historicalSessions_(data); break; 
+case "teacherV6": result=teacherV6_(data);break;
+case "termV6": result=termV6_(data);break;
 case "saveHistoricalSessions": result = saveHistoricalSessions_(data); break;
 case "getTodayStudentStatus":
   result = getTodayStudentStatus(data);
@@ -167,8 +172,8 @@ break;
   result = getDashboardLiveData();
 break;
 case "getAscSettings": result = ascGetSettings_(); break;
-case "saveAscSettings": result = ascSaveSettings_(data); break;
-case "importAscTimetable": result = ascImport_(data); break;
+case "saveAscSettings": result = ascSaveSettings_(data); if(result.success)clearList64_();break;
+case "importAscTimetable": result = ascImport_(data); if(result.success)clearList64_();break;
 case "getAscTimetableInfo": result = ascGetTimetableInfo_(); break;
 case "getAscAlerts": result = ascGetAlerts_(); break;
 case "getTeacherRegistrationReport": result = getTeacherRegistrationReport_(data); break;
@@ -252,8 +257,7 @@ function getTodayStudentStatus(data){
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("Sheet1");
 
     const START_ROW = 8;
@@ -351,7 +355,7 @@ function getTodayStudentStatus(data){
         }
 
       }
-
+      if(sessions.length)todayStatus=dayStatus_(sessions.map(s=>s.status))==="غ"?"غائب":"حاضر";
       result.push({
         seat:seat,
         name:name,
@@ -377,8 +381,7 @@ function getTodayStudentStatus(data){
 function getStudentMonthlyAbsenceV2(data){
 
   const sheet =
-    SpreadsheetApp
-    .getActive()
+    schoolBook69_()
     .getSheetByName("حصر الغياب");
 
   const START_ROW = 8;
@@ -435,6 +438,7 @@ function getStudentMonthlyAbsenceV2(data){
 
   }
 
+  overlayV6_(headers,rows,getHeaderDate,month);
   const result = [];
 
   for(let i=0;i<rows.length;i++){
@@ -544,8 +548,7 @@ function login(
 ){
 
   const sheet =
-    SpreadsheetApp
-    .getActive()
+    schoolBook69_()
     .getSheetByName(
       USERS_SHEET
     );
@@ -601,8 +604,7 @@ function login(
 function getClasses(){
 
   const sheet =
-    SpreadsheetApp
-    .getActive()
+    schoolBook69_()
     .getSheetByName(
       DATA_SHEET
     );
@@ -612,7 +614,7 @@ function getClasses(){
     .getRange(
       FIRST_ROW,
       3,
-      sheet.getLastRow()-1,
+      sheet.getLastRow()-FIRST_ROW+1,
       1
     )
     .getValues()
@@ -637,8 +639,7 @@ function getClasses(){
 function getTeachers(){
 
   const sheet =
-    SpreadsheetApp
-    .getActive()
+    schoolBook69_()
     .getSheetByName(
       DATA_SHEET
     );
@@ -648,7 +649,7 @@ function getTeachers(){
     .getRange(
       FIRST_ROW,
       7,
-      sheet.getLastRow()-1,
+      sheet.getLastRow()-FIRST_ROW+1,
       1
     )
     .getValues()
@@ -672,7 +673,7 @@ function getTeachers(){
 
 function getSchedule(){
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName(DATA_SHEET);
+  const sheet = schoolBook69_().getSheetByName(DATA_SHEET);
   // Physical timetable row may contain Break columns. Return only real Sessions
   // and derive the logical id from the Session name, never from column position.
   const values = sheet.getRange("I7:Q7").getDisplayValues()[0];
@@ -699,19 +700,19 @@ function getStudents(
 ){
 
   const sheet =
-    SpreadsheetApp
-    .getActive()
+    schoolBook69_()
     .getSheetByName(
       DATA_SHEET
     );
 
+  const rc=religionColumnV61_(sheet);
   const values =
     sheet
     .getRange(
       FIRST_ROW,
       1,
-      sheet.getLastRow()-1,
-      8
+      sheet.getLastRow()-FIRST_ROW+1,
+      rc||6
     )
     .getValues();
 
@@ -789,7 +790,7 @@ function getStudents(
 
       lang:studentLang,
 
-      section:studentSection
+      section:studentSection,religion:String(row[rc-1]||"")
 
     });
 
@@ -808,7 +809,7 @@ function saveAbsence(records){
   try{
     if(!records || records.length === 0) return {success:false,error:"لا توجد بيانات للحفظ"};
 
-    const sheet = SpreadsheetApp.getActive().getSheetByName("Sheet1");
+    const sheet = schoolBook69_().getSheetByName("Sheet1");
     if(!sheet) return {success:false,error:"لم يتم العثور على Sheet1"};
 
     const HEADER_ROW = 7;
@@ -894,45 +895,19 @@ function saveAbsence(records){
       }
 
       const previousHeader = String(sheet.getRange(HEADER_ROW,targetCol).getDisplayValue()||"").trim();
-      // A physical Session column is reused every day. Clear the WHOLE column once
-      // before switching its header, otherwise yesterday's values in other classes
-      // could be interpreted as today's attendance.
-      if(previousHeader.indexOf(today)===-1){
-        const allLastRow = sheet.getLastRow();
-        if(allLastRow >= 8){
-          // Clear only values. Old comments outside the current class are harmless metadata
-          // and clearing thousands of comments makes Apps Script saves much slower.
-          sheet.getRange(8,targetCol,allLastRow-7,1).clearContent();
-        }
+      const batch=[], live=sheet.getRange(8,targetCol,sheet.getLastRow()-7,1);
+      if(live.getFormulas().some(r=>r[0]))throw Error("عمود التسجيل يحتوي معادلات");
+      if(!previousHeader.includes(today)){
+        batch.push({repeatCell:{range:{sheetId:sheet.getSheetId(),startRowIndex:7,endRowIndex:sheet.getLastRow(),startColumnIndex:targetCol-1,endColumnIndex:targetCol},cell:{},fields:"userEnteredValue,note"}});
       }
-      const targetRange = sheet.getRange(minRow,targetCol,rowCount,1);
-      const posByRow = new Map();
-      for(let i=0;i<rowCount;i++) posByRow.set(minRow+i,i);
-
-      // Fast path: the attendance screen sends the whole contiguous class roster.
-      // Build values/comments in memory and avoid two extra Sheet reads on every save.
-      const coversWholeBlock = records.length === rowCount && rows.every((row,i)=>row===minRow+i);
-      let values, comments;
-      if(coversWholeBlock){
-        values = Array.from({length:rowCount},()=>[""]);
-        comments = Array.from({length:rowCount},()=>[""]);
-      }else{
-        // Safe fallback for partial/non-contiguous saves: preserve untouched rows.
-        values = targetRange.getDisplayValues();
-        comments = targetRange.getComments();
-      }
-
-      for(let i=0;i<records.length;i++){
-        const idx=posByRow.get(rows[i]);
-        const r=records[i];
-        values[idx][0]=r.status==="غ"?"غ":"ح";
-        comments[idx][0]="المعلم: "+String(r.teacher||"")+"\nالتاريخ: "+today+"\nالجلسة: "+sessionName;
-      }
-
-      targetRange.setValues(values);
-      targetRange.setComments(comments);
-      if(previousHeader !== today+" - "+sessionName)
-        sheet.getRange(HEADER_ROW,targetCol).setValue(today+" - "+sessionName);
+      putV6_(batch,sheet,7,targetCol,today+" - "+sessionName);
+      const items=records.map((r,i)=>{
+        const note=noteV6_(r,today,sessionId);
+        putV6_(batch,sheet,rows[i],targetCol,r.status,note);
+        return {...r,sessionId,note};
+      });
+      syncV6_(batch,today,items);
+      commitV6_(batch);
     } finally { lock.releaseLock(); }
 
     // Do not block the user's save response on an auxiliary appendRow log.
@@ -953,7 +928,7 @@ function saveAbsence(records){
 function verifyAbsenceSave(records){
   try{
     if(!Array.isArray(records) || !records.length) return {success:false,confirmed:false};
-    const sheet=SpreadsheetApp.getActive().getSheetByName("Sheet1");
+    const sheet=schoolBook69_().getSheetByName("Sheet1");
     if(!sheet) return {success:false,confirmed:false,error:"لم يتم العثور على Sheet1"};
     const className=String(records[0].className||"").trim();
     const rawName=String(records[0].sessionName||"").trim();
@@ -971,7 +946,12 @@ function verifyAbsenceSave(records){
     const vals=sheet.getRange(min,targetCol,max-min+1,1).getDisplayValues();
     const byRow={};
     for(let i=0;i<ids.length;i++) byRow[min+i]={seat:String(ids[i][0]||"").trim(),cls:String(ids[i][2]||"").trim(),status:String(vals[i][0]||"").trim()};
+    const today=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd");
+    if(!sheet.getRange(7,targetCol).getDisplayValue().includes(today))return {success:true,confirmed:false};
+    const state=periodV6_(today,today),columns=state.days.get(today);
     const confirmed=records.every(function(r,i){
+      const key=keyV6_(r.seat,className),a=state.ar.get(key),b=state.br.get(key),c=columns.find(x=>x.session===sessionId);
+      if(!a||!b||!c||state.source.get(a,c.col)!==r.status||state.summary.get(b,state.dest.get(today))!==dayStatus_(columns.map(x=>state.source.get(a,x.col))))return false;
       const row=byRow[rows[i]], expected=r.status==="غ"?"غ":"ح";
       return row && row.seat===String(r.seat||"").trim() && row.cls===className && row.status===expected;
     });
@@ -987,7 +967,7 @@ function getDashboardStats(){
 
   try{
 
-    const sheet = SpreadsheetApp.getActive().getSheetByName("Sheet1");
+    const sheet = schoolBook69_().getSheetByName("Sheet1");
 
     const START_ROW = 8;
     const START_COL = 5;
@@ -1078,7 +1058,7 @@ function getDashboardStats(){
         }
 
         if(status === "غ"){
-          absentDays[dayKey] = true;
+          absentDays[dayKey]=(absentDays[dayKey]||0)+1;
         }
 
         if(status === "ح"){
@@ -1086,7 +1066,7 @@ function getDashboardStats(){
         }
 
       }
-
+      Object.keys(absentDays).forEach(k=>{if(absentDays[k]<limit_()){delete absentDays[k];presentDays[k]=true;}});
       const absentCountForStudent =
         Object.keys(absentDays).length;
 
@@ -1179,7 +1159,7 @@ function updateStudent(student){
 
   try{
 
-    const sheet = SpreadsheetApp.getActive().getSheetByName("بيانات");
+    const sheet = schoolBook69_().getSheetByName("بيانات");
     const FIRST_ROW = 8;
 
     const lastRow = sheet.getLastRow();
@@ -1207,6 +1187,7 @@ function updateStudent(student){
       };
     }
 
+    if(student.religion!==undefined)religionCellV6_(sheet,rowIndex,student.religion);
     sheet.getRange(rowIndex,1,1,6).setValues([[
       student.seat,
       student.name,
@@ -1236,7 +1217,7 @@ function deleteStudent(data){
 
   try{
 
-    const sheet = SpreadsheetApp.getActive().getSheetByName("بيانات");
+    const sheet = schoolBook69_().getSheetByName("بيانات");
     const FIRST_ROW = 8;
 
     const lastRow = sheet.getLastRow();
@@ -1265,6 +1246,7 @@ function deleteStudent(data){
     }
 
     // حذف بيانات الطالبة فقط من A:F بدون حذف الصف بالكامل حتى لا تتأثر بيانات المعلمين أو الجلسات
+    religionCellV6_(sheet,rowIndex,"");
     sheet.getRange(rowIndex,1,1,6).clearContent();
 
     return {
@@ -1284,7 +1266,7 @@ function deleteStudent(data){
 }
 function getStudentMonthlyAbsence(data){
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName("Sheet1");
+  const sheet = schoolBook69_().getSheetByName("Sheet1");
 
   const START_ROW = 8;
   const HEADER_ROW = 7;
@@ -1367,7 +1349,7 @@ function getStudentMonthlyAbsence(data){
 }
 function getTeachersStats(){
 
-  const ss = SpreadsheetApp.getActive();
+  const ss = schoolBook69_();
 
   const dataSheet =
     ss.getSheetByName("بيانات");
@@ -1415,7 +1397,7 @@ function getTeachersStats(){
   const comments =
     absenceSheet
       .getDataRange()
-      .getComments();
+      .getNotes();
 
   for(let r=0;r<comments.length;r++){
 
@@ -1485,8 +1467,7 @@ function addTeacher(data){
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("بيانات");
 
     const FIRST_ROW = 8;
@@ -1557,8 +1538,7 @@ function deleteTeacher(data){
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("بيانات");
 
     const FIRST_ROW = 8;
@@ -1620,7 +1600,7 @@ function deleteTeacher(data){
 
 }
 function getDailyReport(data){
-  const sheet = SpreadsheetApp.getActive().getSheetByName("Sheet1");
+  const sheet = schoolBook69_().getSheetByName("Sheet1");
   if(!sheet) throw new Error('لم يتم العثور على ورقة Sheet1');
 
   const START_ROW = 8;
@@ -1653,6 +1633,23 @@ function getDailyReport(data){
   }
 
   const targetDate = normalizeDate(selectedDate);
+  const todayV6=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd");
+  if(targetDate!==todayV6&&schoolBook69_().getSheetByName("حفظ الغياب اليومي")){
+    const past=historicalSessions_({from:targetDate,to:targetDate,className:selectedClass});
+    if(past.rows.length){
+      const groups=new Map(),absences=[];
+      past.rows.forEach(r=>{
+        const cl=r.className;
+        if(!groups.has(cl))groups.set(cl,{className:cl,date:targetDate,classRegistered:0,classPresent:0,classAbsent:0,names:[]});
+        const g=groups.get(cl),status=dayStatus_(r.sessions);
+        g.classRegistered++;
+        if(status==="ح")g.classPresent++;
+        if(status==="غ"){g.classAbsent++;g.names.push(r.name);absences.push({...r,status});}
+      });
+      const summaries=Array.from(groups.values()).map(g=>({...g,absentNames:g.names.join("، ")}));
+      return data.summary?summaries:absences.map(r=>({...groups.get(r.className),...r,absentNames:groups.get(r.className).names.join("، ")}));
+    }
+  }
   // جلسات الحضور الفعلية فقط: E, F, H, I, K. يتم تجاهل عمودي الاستراحة G وJ.
   const sessionIndexes = [];
   for(let c=0;c<headers.length;c++){
@@ -1676,7 +1673,7 @@ function getDailyReport(data){
       const status = normalizeStatus(row[START_COL - 1 + c]);
       if(status){ latestStatus = status; latestHeader = headers[c]; }
     });
-    // لا نعتبر الخانة الفارغة حضوراً أو غياباً؛ نعتمد آخر حالة مسجلة فعلياً.
+    latestStatus=dayStatus_(sessionIndexes.map(c=>normalizeStatus(row[4+c])));
     if(!classTotals[className]) classTotals[className] = { registered:0, present:0, absent:0, sick:0, absentNames:[] };
     classTotals[className].registered++;
     if(latestStatus === "ح") classTotals[className].present++;
@@ -1705,7 +1702,7 @@ function getDailyReport(data){
 
 function getMonthlyReport(data){
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName("حصر الغياب");
+  const sheet = schoolBook69_().getSheetByName("حصر الغياب");
   if(!sheet) throw new Error('لم يتم العثور على ورقة حصر الغياب');
   const START_ROW = 8;
   const HEADER_ROW = 7;
@@ -1730,6 +1727,7 @@ function getMonthlyReport(data){
     return "";
   }
 
+  overlayV6_(headers,rows,getHeaderDate,month);
   const result = [];
   for(let i=0;i<rows.length;i++){
     const row = rows[i];
@@ -1780,8 +1778,7 @@ function getMonthlyReport(data){
 function getAbsenceClasses(){
 
   const sheet =
-    SpreadsheetApp
-    .getActive()
+    schoolBook69_()
     .getSheetByName("حصر الغياب");
 
   const START_ROW = 8;
@@ -1811,7 +1808,7 @@ function getAbsenceClasses(){
 }
 function getUsers(){
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName("Users");
+  const sheet = schoolBook69_().getSheetByName("Users");
   const values = sheet.getDataRange().getDisplayValues();
   const result = [];
 
@@ -1830,7 +1827,7 @@ function getUsers(){
 
 function addUser(data){
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName("Users");
+  const sheet = schoolBook69_().getSheetByName("Users");
 
   const username = String(data.username || "").trim();
   const password = String(data.password || "").trim();
@@ -1855,7 +1852,7 @@ function addUser(data){
 
 function updateUser(data){
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName("Users");
+  const sheet = schoolBook69_().getSheetByName("Users");
 
   const oldUsername = String(data.oldUsername || "").trim();
   const username = String(data.username || "").trim();
@@ -1883,7 +1880,7 @@ function updateUser(data){
 
 function deleteUser(data){
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName("Users");
+  const sheet = schoolBook69_().getSheetByName("Users");
 
   const username = String(data.username || "").trim();
   const values = sheet.getDataRange().getDisplayValues();
@@ -1903,8 +1900,7 @@ function addStudent(data){
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("بيانات");
 
     const FIRST_ROW = 8;
@@ -1966,6 +1962,7 @@ function addStudent(data){
       }
     }
 
+    if(data.religion!==undefined)religionCellV6_(sheet,targetRow,data.religion);
     sheet
       .getRange(targetRow,1,1,6)
       .setValues([[
@@ -1994,7 +1991,7 @@ function addStudent(data){
 }
 function getBackupData(){
 
-  const ss = SpreadsheetApp.getActive();
+  const ss = schoolBook69_();
 
   function readSheet(name){
 
@@ -2020,7 +2017,7 @@ function getSettings(){
 
   try{
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
 
     let sheet = ss.getSheetByName("Settings");
 
@@ -2070,7 +2067,7 @@ function saveSettings(data){
   try{
 
     const ss =
-      SpreadsheetApp.getActiveSpreadsheet();
+      schoolBook69_();
 
     // ورقة الإعدادات
     let settingsSheet =
@@ -2252,8 +2249,7 @@ function getActiveSession(){
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("بيانات");
 
     const values =
@@ -2266,8 +2262,8 @@ function getActiveSession(){
 
     const now = new Date();
 
-    const currentMinutes =
-      now.getHours() * 60 + now.getMinutes();
+    const clock=Utilities.formatDate(now,Session.getScriptTimeZone(),"HH:mm").split(":");
+    const currentMinutes=Number(clock[0])*60+Number(clock[1]);
 
     function parseSingleTime(text){
 
@@ -2292,7 +2288,9 @@ function getActiveSession(){
         7:45 = صباحًا
         1:35 = بعد الظهر
       */
-      if(h >= 1 && h <= 6){
+      if(/PM/i.test(text)&&h<12)h+=12;
+      else if(/AM/i.test(text)&&h===12)h=0;
+      else if(!/AM/i.test(text)&&h >= 1 && h <= 6){
         h += 12;
       }
 
@@ -2304,7 +2302,7 @@ function getActiveSession(){
 
       const parts =
         String(text || "")
-        .split("-");
+        .split(/[-–—]/);
 
       if(parts.length < 2){
         return null;
@@ -2321,8 +2319,8 @@ function getActiveSession(){
       }
 
       return {
-        start:start,
-        end:end
+        start:Math.min(start,end),
+        end:Math.max(start,end)
       };
 
     }
@@ -2389,7 +2387,7 @@ function getTodayAbsenceSummaryV2(){
 
   try{
 
-    const sheet = SpreadsheetApp.getActive().getSheetByName("Sheet1");
+    const sheet = schoolBook69_().getSheetByName("Sheet1");
 
     const START_ROW = 8;
     const HEADER_ROW = 7;
@@ -2441,7 +2439,7 @@ function getTodayAbsenceSummaryV2(){
         continue;
       }
 
-      let hasAbsence = false;
+      let hasAbsence=0;
 
       for(let i=0;i<todayCols.length;i++){
 
@@ -2452,13 +2450,13 @@ function getTodayAbsenceSummaryV2(){
           .trim();
 
         if(value.indexOf("غ") !== -1){
-          hasAbsence = true;
-          break;
+          hasAbsence++;
+
         }
 
       }
 
-      if(hasAbsence){
+      if(hasAbsence>=limit_()){
 
         const uniqueKey =
           className + "_" + seat + "_" + today;
@@ -2499,7 +2497,7 @@ function debugTodayAbsenceSummary(){
 
   Logger.log(JSON.stringify(result));
 
-  const sheet = SpreadsheetApp.getActive().getSheetByName("Sheet1");
+  const sheet = schoolBook69_().getSheetByName("Sheet1");
 
   const headers =
     sheet.getRange("E7:K7").getDisplayValues()[0];
@@ -2515,7 +2513,7 @@ function getDashboardLiveData(){
 
   try{
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     const sheet = ss.getSheetByName("Sheet1");
 
     const START_ROW = 8;
@@ -2574,7 +2572,7 @@ function getDashboardLiveData(){
       allClassesSet[className] = true;
 
       let rowRegistered = false;
-      let rowAbsent = false;
+      let rowAbsent = 0;
 
       todayCols.forEach(c=>{
 
@@ -2588,7 +2586,7 @@ function getDashboardLiveData(){
         }
 
         if(value.includes("غ")){
-          rowAbsent = true;
+          rowAbsent++;
         }
 
       });
@@ -2597,7 +2595,7 @@ function getDashboardLiveData(){
         registeredSet[className] = true;
       }
 
-      if(rowAbsent){
+      if(rowAbsent>=limit_()){
 
         const uniqueKey =
           className + "_" + seat + "_" + today;
@@ -2695,7 +2693,7 @@ function getMonitorData(){
 
   try{
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     const sheet = ss.getSheetByName("Sheet1");
 
     const START_ROW = 8;
@@ -2765,7 +2763,7 @@ function getMonitorData(){
         };
       }
 
-      let rowAbsent = false;
+      let rowAbsent = 0;
       let rowPresent = false;
 
       todayCols.forEach(col=>{
@@ -2788,7 +2786,7 @@ function getMonitorData(){
         }
 
         if(value.includes("غ")){
-          rowAbsent = true;
+          rowAbsent++;
         }
 
         if(value.includes("ح")){
@@ -2797,11 +2795,11 @@ function getMonitorData(){
 
       });
 
-      if(rowAbsent){
+      if(rowAbsent>=limit_()){
         classMap[className].absentCount++;
       }
 
-      if(rowPresent && !rowAbsent){
+      if((rowPresent||rowAbsent) && rowAbsent<limit_()){
         classMap[className].presentCount++;
       }
 
@@ -2851,8 +2849,7 @@ function getParentPhones(){
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("حصر الغياب");
 
     const START_ROW = 8;
@@ -2929,11 +2926,13 @@ function getStudentMonthAttendanceEdit(data){
     const year = Number.isInteger(yearNumber) && yearNumber >= 2000 && yearNumber <= 2100 ? String(yearNumber) : "";
     if(!seat) throw new Error("رقم الجلوس غير موجود");
     if(!className) throw new Error("الفصل غير موجود");
-    if(!year || ![1,2,3,4,5,9,10,11,12].includes(monthNumber)) throw new Error("الشهر أو السنة غير صحيحين: month="+String(data.month)+", year="+String(data.year));
+    if(!year || monthNumber<1||monthNumber>12||!month) throw new Error("الشهر أو السنة غير صحيحين: month="+String(data.month)+", year="+String(data.year));
 
-    const sheet = SpreadsheetApp.getActive().getSheetByName("حصر الغياب");
+    const sheet = schoolBook69_().getSheetByName("حصر الغياب");
     if(!sheet) throw new Error("لم يتم العثور على صفحة حصر الغياب");
 
+    const archive=archiveEditorV6_(data,year+'-'+month+'-01',year+'-'+month+'-31');
+    if(archive)return {...archive,year,month};
     // Use the same safe student lookup as the working single-date editor.
     const student = attendanceStudentRow_(sheet, seat, className);
 
@@ -2969,12 +2968,12 @@ function getStudentMonthAttendanceEdit(data){
 }
 
 function updateStudentMonthAttendance(data){
+  if((data.records||[]).some(x=>x.archive))return saveEditorV6_(data);
 
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("حصر الغياب");
 
     if(!sheet){
@@ -3057,7 +3056,7 @@ function getSiteStatus(){
 
   try{
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     let sheet = ss.getSheetByName("Settings");
 
     if(!sheet){
@@ -3119,7 +3118,7 @@ function saveSiteStatus(data){
 
   try{
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     let sheet = ss.getSheetByName("Settings");
 
     if(!sheet){
@@ -3152,7 +3151,7 @@ function getWeekendSettings(){
 
   try{
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     let sheet = ss.getSheetByName("Settings");
 
     if(!sheet){
@@ -3196,7 +3195,7 @@ function saveWeekendSettings(data){
 
   try{
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     let sheet = ss.getSheetByName("Settings");
 
     if(!sheet){
@@ -3230,7 +3229,7 @@ function saveWeekendSettings(data){
 
 function getAuditSheet(){
 
-  const ss = SpreadsheetApp.getActive();
+  const ss = schoolBook69_();
 
   let sheet =
     ss.getSheetByName("سجل التعديلات");
@@ -3261,8 +3260,7 @@ function getAuditLog(){
   try{
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("سجل التعديلات");
 
     if(!sheet){
@@ -3320,8 +3318,7 @@ function clearAuditLog(data){
     }
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("سجل التعديلات");
 
     if(!sheet){
@@ -3375,8 +3372,7 @@ function getClassTodaySessionAttendanceEdit(data){
     }
 
     const sheet =
-      SpreadsheetApp
-      .getActive()
+      schoolBook69_()
       .getSheetByName("Sheet1");
 
     if(!sheet){
@@ -3510,92 +3506,75 @@ function getClassTodaySessionAttendanceEdit(data){
 
 
 function updateClassSessionAttendanceEdit(data){
-
-  try{
-
-    const sheet =
-      SpreadsheetApp
-      .getActive()
-      .getSheetByName("Sheet1");
-
-    if(!sheet){
-      return {
-        success:false,
-        error:"لم يتم العثور على صفحة Sheet1"
-      };
-    }
-
-    const auditSheet =
-      getAuditSheet();
-
-    const records =
-      Array.isArray(data.records)
-        ? data.records
-        : [];
-
-    const userName =
-      data.userName || "غير معروف";
-
-    records.forEach((item)=>{
-
-      const rowIndex =
-        Number(item.rowIndex);
-
-      const colIndex =
-        Number(item.colIndex);
-
-      const oldStatus =
-        String(
-          sheet
-          .getRange(rowIndex,colIndex)
-          .getDisplayValue() || ""
-        ).trim();
-
-      const newStatus =
-        String(item.status || "").trim();
-
-      if(oldStatus !== newStatus){
-
-        sheet
-          .getRange(rowIndex,colIndex)
-          .setValue(newStatus);
-
-        auditSheet.appendRow([
-          new Date(),
-          userName,
-          item.seat || "",
-          item.studentName || "",
-          item.date || "",
-          item.sessionName || "",
-          oldStatus,
-          newStatus,
-          "تعديل غياب Session من صفحة تسجيل الغياب"
-        ]);
-
-      }
-
-    });
-
-    return {
-      success:true,
-      message:"تم حفظ تعديلات غياب الـ Sessions"
-    };
-
-  }catch(error){
-
-    return {
-      success:false,
-      error:error.toString()
-    };
-
-  }
-
+ const lock=LockService.getScriptLock();lock.waitLock(20000);
+ try{
+  const sh=schoolBook69_().getSheetByName("Sheet1"),today=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd");
+  const h=sh.getRange(7,1,1,11).getDisplayValues()[0],grid=sh.getRange(8,1,sh.getLastRow()-7,11);
+  const v=grid.getDisplayValues(),f=grid.getFormulas(),batch=[],changes=[],audit=[];
+  (data.records||[]).forEach(item=>{
+    const i=+item.rowIndex-8,c=+item.colIndex,sid=[5,6,8,9,11].indexOf(c)+1;
+    if(!sid||!v[i]||String(item.seat)!==v[i][0]||!h[c-1].includes(today))throw Error("تغيرت بيانات الفصل أو التاريخ، أعد التحميل");
+    const old=v[i][c-1],status=String(item.status||'').trim();
+    if(old===status)return;
+    if(f[i][c-1])throw Error("خلية بها معادلة");
+    changes.push({seat:item.seat,className:v[i][2],sessionId:sid,status});
+    putV6_(batch,sh,i+8,c,status);
+    audit.push([new Date(),data.userName,item.seat,v[i][1],today,'Session '+sid,old,status,'تعديل سشن ومزامنة الحصر']);
+  });
+  if(changes.length){syncV6_(batch,today,changes);commitV6_(batch);auditV6_(audit);}
+  return {success:true,message:"تم حفظ تعديلات غياب السشنات"};
+ }finally{lock.releaseLock();}
 }
-/**
- * Fast attendance roster loader.
- * Returns the filtered student roster + today's status in ONE API request.
- * Read-only: does not write to any sheet.
- */
+function auditV6_(rows){
+ if(!rows.length)return;
+ const sh=getAuditSheet();
+ sh.getRange(sh.getLastRow()+1,1,rows.length,9).setValues(rows);
+}
+function mirrorV6_(batch,date,changes){
+ if(date!==Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd"))return;
+ const sh=schoolBook69_().getSheetByName("Sheet1"),map=lookupV6_(sh),headers=sh.getRange(7,1,1,11).getDisplayValues()[0];
+ changes.forEach(x=>{
+   const c=[0,5,6,8,9,11][x.sessionId],r=map.get(keyV6_(x.seat,x.className));
+   if(!r||!headers[c-1].includes(date))return;
+   if(sh.getRange(r,c).getFormula())throw Error('خلية بها دالة في Sheet1');
+   putV6_(batch,sh,r,c,x.status);
+ });
+}
+function archiveEditorV6_(data,from,to){
+ const sh=schoolBook69_().getSheetByName('حفظ الغياب اليومي');
+ if(!sh)return null;
+ const cols=historyColumns_(sh,from,to,false);
+ if(!cols.length)return null;
+ const student=attendanceStudentRow_(sh,data.seat,data.className);
+ const row=sh.getRange(student.rowIndex,1,1,sh.getLastColumn()).getDisplayValues()[0];
+ const records=cols.map(c=>({archive:true,seat:student.seat,className:student.className,rowIndex:student.rowIndex,colIndex:c.col,date:c.date,sessionName:'Session '+c.session,sessionId:c.session,status:row[c.col-1],original:row[c.col-1]}));
+ return {success:true,student,records,sessions:records,archive:true};
+}
+function saveEditorV6_(data){
+ const lock=LockService.getScriptLock();lock.waitLock(20000);
+ try{
+  const records=data.records.filter(x=>x.status!==x.original);
+  if(!records.length)return {success:true,updated:0,message:"لا توجد تغييرات"};
+  const days=new Map(),batch=[],audit=[];
+  records.forEach(x=>{
+    const date=x.date||data.date;
+    if(!/^20\d\d-\d\d-\d\d$/.test(date))throw Error('تاريخ غير صحيح');
+    if(!days.has(date))days.set(date,[]);
+    days.get(date).push({...x,seat:x.seat||data.seat,className:x.className||data.className});
+  });
+  days.forEach((items,date)=>{
+    const p=periodV6_(date,date);
+    items.forEach(x=>{
+     const r=p.ar.get(keyV6_(x.seat,x.className)),col=p.days.get(date).find(c=>c.session===Number(x.sessionId));
+     if(!r||!col||p.source.get(r,col.col)!==x.original)throw Error("تغيرت بيانات السشن، أعد التحميل");
+     audit.push([new Date(),data.userName||'Admin',x.seat,data.studentName||'',date,'Session '+x.sessionId,x.original,x.status,'تعديل الشهر ومزامنة الحصر']);
+    });
+    syncV6_(batch,date,items);mirrorV6_(batch,date,items);
+  });
+  commitV6_(batch);auditV6_(audit);
+  return {success:true,updated:records.length,message:"تم تحديث السشنات والحصر"};
+ }finally{lock.releaseLock();}
+}
 function getAttendanceStudentsFast(data){
   const t0 = Date.now();
   try{
@@ -3605,7 +3584,7 @@ function getAttendanceStudentsFast(data){
     const section = String(data.section || "all").trim();
     if(!className) return {success:false,error:"اختر الفصل أولًا"};
 
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     const dataSheet = ss.getSheetByName(DATA_SHEET);
     const attendanceSheet = ss.getSheetByName(ABSENCE_SHEET);
     if(!dataSheet) throw new Error("لم يتم العثور على ورقة " + DATA_SHEET);
@@ -3614,7 +3593,8 @@ function getAttendanceStudentsFast(data){
 
     // Master roster: cache per class/filter. On a miss, locate the class in column C
     // server-side and read only the class block instead of the whole student sheet.
-    const rosterKey = "attendance_roster_v5_" + Utilities.base64EncodeWebSafe(className+"|"+lang+"|"+section).slice(0,80);
+    const religion=data.religion||"all";
+    const rosterKey = "attendance_roster_v61_"+(cache.get("v6profiles")||"0")+"_" + Utilities.base64EncodeWebSafe(className+"|"+lang+"|"+section+"|"+religion).slice(0,80);
     let roster = null;
     try{ const raw=cache.get(rosterKey); if(raw) roster=JSON.parse(raw); }catch(_e){}
     if(!Array.isArray(roster)){
@@ -3626,13 +3606,13 @@ function getAttendanceStudentsFast(data){
         if(matches.length){
           const rows=matches.map(r=>r.getRow());
           const min=Math.min.apply(null,rows), max=Math.max.apply(null,rows);
-          const vals=dataSheet.getRange(min,1,max-min+1,6).getDisplayValues();
+          const rc=religionColumnV61_(dataSheet);
+          const vals=dataSheet.getRange(min,1,max-min+1,rc||6).getDisplayValues();
           vals.forEach(function(row){
             const seat=String(row[0]||"").trim(), name=String(row[1]||"").trim(), cls=String(row[2]||"").trim();
             const code=String(row[3]||"").trim(), studentLang=String(row[4]||"").trim(), studentSection=String(row[5]||"").trim();
             if(!seat||!name||cls!==className) return;
-            if(lang!=="all"&&studentLang!==lang) return;
-            if(section!=="all"&&studentSection!==section) return;
+            if(!eligibleV6_({lang,section,religion},{lang:studentLang,section:studentSection,religion:row[rc-1]})) return;
             roster.push({seat,name,class:cls,code,lang:studentLang,section:studentSection});
           });
         }
@@ -3684,6 +3664,7 @@ function getAttendanceStudentsFast(data){
             const v=String(r[todayIndexes[j]]||"").trim();
             if(v==="غ"){status="غائب";break;} if(v==="ح")status="حاضر";
           }
+          if(status==="غائب"&&dayStatus_(todayIndexes.map(j=>r[j]))!=="غ")status="حاضر";
           statusBySeat[seat]=status;
         });
       }
@@ -3699,7 +3680,7 @@ function getAttendanceStudentsFast(data){
 
 function getAttendanceInitData(){
   try{
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     const dataSheet = ss.getSheetByName(DATA_SHEET);
     if(!dataSheet) throw new Error("لم يتم العثور على ورقة " + DATA_SHEET);
 
@@ -3707,7 +3688,7 @@ function getAttendanceInitData(){
     const cache = CacheService.getScriptCache();
     let cached = null;
     try{
-      const raw = cache.get("attendance_init_static_v4");
+      const raw = cache.get("attendance_init_static_v61");
       if(raw) cached = JSON.parse(raw);
     }catch(_e){}
 
@@ -3741,7 +3722,7 @@ function getAttendanceInitData(){
         teachers:Object.keys(teachersSet),
         schedule:schedule
       };
-      try{ cache.put("attendance_init_static_v4", JSON.stringify(cached), 900); }catch(_e){}
+      try{ cache.put("attendance_init_static_v61", JSON.stringify(cached), 900); }catch(_e){}
     }
 
     // Keep initial attendance loading fast: parent phones are not needed to render
@@ -3763,7 +3744,7 @@ function getAttendanceInitData(){
 function testUpdateSchoolYear(){
 
   const ss =
-    SpreadsheetApp.getActiveSpreadsheet();
+    schoolBook69_();
 
   const sheet =
     ss.getSheetByName("حصر الغياب");
@@ -3822,8 +3803,9 @@ function attendanceStudentRow_(sheet, seat, className) {
 }
 
 function getStudentAttendanceByDate(data) {
+  const archive=archiveEditorV6_(data,data.date,data.date);if(archive)return {...archive,date:data.date};
   try {
-    const sheet = SpreadsheetApp.getActive().getSheetByName("حصر الغياب");
+    const sheet = schoolBook69_().getSheetByName("حصر الغياب");
     if (!sheet) throw new Error("ورقة حصر الغياب غير موجودة");
     const date = String(data.date || "");
     const student = attendanceStudentRow_(sheet,data.seat,data.className);
@@ -3837,10 +3819,11 @@ function getStudentAttendanceByDate(data) {
 }
 
 function saveStudentAttendanceByDate(data) {
-  const lock = LockService.getDocumentLock() || LockService.getScriptLock();
+  if((data.records||[]).some(x=>x.archive))return saveEditorV6_(data);
+  const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return {success:false,error:"هناك تعديل آخر جارٍ؛ حاول مرة أخرى"};
   try {
-    const sheet = SpreadsheetApp.getActive().getSheetByName("حصر الغياب");
+    const sheet = schoolBook69_().getSheetByName("حصر الغياب");
     if (!sheet) throw new Error("ورقة حصر الغياب غير موجودة");
     const date = String(data.date || "");
     const student = attendanceStudentRow_(sheet,data.seat,data.className);
@@ -3877,7 +3860,7 @@ function saveStudentAttendanceByDate(data) {
 /** Read today's registered absences across all classes, once per student. */
 function getAllTodayAbsentStudents() {
   try {
-    const ss = SpreadsheetApp.getActive();
+    const ss = schoolBook69_();
     const sheet = ss.getSheetByName(ABSENCE_SHEET);
     if (!sheet) throw new Error("ورقة الغياب Sheet1 غير موجودة");
     const lastRow = sheet.getLastRow();
@@ -3901,7 +3884,7 @@ function getAllTodayAbsentStudents() {
       const className = String(row[2] || "").trim();
       if (!seat || !className) return;
       const absentSessions = columns.filter(function(col) {return String(row[col.index] || "").replace(/\s/g,"").indexOf("غ") !== -1;}).map(function(col) {return col.session;});
-      if (!absentSessions.length) return;
+      if (absentSessions.length<limit_()) return;
       const key = className + "|" + seat;
       if (!unique[key]) unique[key] = {seat:seat,name:name,className:className,sessions:[],phone:""};
       absentSessions.forEach(function(session) {if (unique[key].sessions.indexOf(session) === -1) unique[key].sessions.push(session);});
@@ -3923,7 +3906,7 @@ function getAllTodayAbsentStudents() {
 
 /* aSc Timetables integration: separate sheets; no change to existing student data. */
 function ascSheet_(name,headers){
- const ss=SpreadsheetApp.getActive(); let sh=ss.getSheetByName(name);
+ const ss=schoolBook69_(); let sh=ss.getSheetByName(name);
  if(!sh){sh=ss.insertSheet(name);sh.appendRow(headers);}return sh;
 }
 function ascGetSettings_(){
@@ -3934,6 +3917,9 @@ function ascGetSettings_(){
 }
 function ascSaveSettings_(data){
  const cfg=data.config||{};
+ const method=cfg.method||"ratio",penalty=Number(cfg.penalty??0.25);
+ if(!["ratio","deduct"].includes(method)||!(penalty>0&&penalty<=1.5))throw Error("راجع طريقة حساب الدرجة وقيمة الخصم");
+ requireAdmin_(data);const minimum=Number(cfg.minimum);if(!Number.isInteger(minimum)||minimum<1||minimum>5)throw Error("الحد من 1 إلى 5");
  const validDays=[0,1,2,3,4,5,6];const used=[];
  for(let i=1;i<=5;i++){
   const d=cfg.days&&cfg.days[i];
@@ -3943,28 +3929,48 @@ function ascSaveSettings_(data){
   const n=cfg.periods&&cfg.periods[i];
   if(n!==""&&n!==null&&n!==undefined&&(!Number.isInteger(Number(n))||Number(n)<1||Number(n)>5))return {success:false,error:"رقم Session غير صحيح"};
  }
- const sh=ascSheet_("ASC_Config",["Key","Value"]);
- sh.getRange(2,1,1,2).setValues([["config",JSON.stringify({days:cfg.days||{},periods:cfg.periods||{},delay:10})]]);
- return {success:true};
+ const lock=LockService.getScriptLock();lock.waitLock(25000);
+ try{
+   const today=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd");
+   const sh=ascSheet_("ASC_Config",["Key","Value"]);
+   const config={days:cfg.days||{},periods:cfg.periods||{},minimum,method,penalty,delay:10};
+   const {stats,requests}=compareArchive65_("2000-01-01",today,minimum);
+   putV6_(requests,sh,2,1,"config");
+   putV6_(requests,sh,2,2,JSON.stringify(config));
+   SpreadsheetApp.flush();
+   verifiedCommit66_(requests,stats);
+   dailyLimitCache_=minimum;
+   clearList64_();
+   return {success:true,sync:stats};
+ }finally{lock.releaseLock();}
 }
 function ascImport_(data){
+ requireAdmin_(data);
  const rows=data.records;
  if(!Array.isArray(rows)||!rows.length||rows.length>3000)return {success:false,error:"بيانات الجدول غير صحيحة"};
  const output=[];const seen={};
  rows.forEach(r=>{
   const day=Number(r.daySlot),p=Number(r.period),cl=String(r.className||"").trim(),t=String(r.teacher||"").trim();
-  if(day<1||day>5||p<1||p>5||!/^([123][A-D])$/.test(cl)||!t)return;
-  const key=[day,p,cl,t].join("|");if(!seen[key]){seen[key]=true;output.push([day,p,cl,t,String(r.raw||"")]);}
+  if(!Number.isInteger(day)||!Number.isInteger(p)||day<1||day>5||p<1||p>5||!/^([123][A-D])$/.test(cl)||!t)return;
+  const extra=[r.subject||"",r.lang||"all",r.section||"all",r.religion||"all"].map(x=>String(x).trim());
+  if(!extra[0]||[t,r.raw||"",...extra].some(x=>/^\s*=/.test(x)))throw Error("راجع اسم المعلم والمادة والبيانات المستوردة");
+  const key=[day,p,cl,t,...extra].join("|");if(!seen[key]){seen[key]=true;output.push([day,p,cl,t,String(r.raw||""),...extra]);}
  });
- if(!output.length)return {success:false,error:"لا توجد حصص صالحة"};
- const sh=ascSheet_("ASC_Timetable",["DaySlot","Period","Class","Teacher","OriginalCell"]);
+ if(!output.length||output.length!==rows.length)throw Error("توجد صفوف مكررة أو غير صالحة بالجدول، راجع المعاينة");
+ const head=["DaySlot","Period","Class","Teacher","OriginalCell","Subject","Language","Section","Religion"];
+ const sh=ascSheet_("ASC_Timetable",head);
  const lock=LockService.getScriptLock();lock.waitLock(15000);
- try{if(sh.getLastRow()>1)sh.getRange(2,1,sh.getLastRow()-1,5).clearContent();sh.getRange(2,1,output.length,5).setValues(output);SpreadsheetApp.flush();}
- finally{lock.releaseLock();}
+ try{
+   const old=sh.getLastRow();
+   const matrix=[head,...output];
+   while(matrix.length<old)matrix.push(Array(9).fill(""));
+   if(sh.getMaxRows()<matrix.length)sh.insertRowsAfter(sh.getMaxRows(),matrix.length-sh.getMaxRows());
+   sh.getRange(1,1,matrix.length,9).setValues(matrix);SpreadsheetApp.flush();
+ }finally{lock.releaseLock();}
  return {success:true,count:output.length};
 }
 function ascGetTimetableInfo_(){
- const sh=SpreadsheetApp.getActive().getSheetByName("ASC_Timetable");
+ const sh=schoolBook69_().getSheetByName("ASC_Timetable");
  if(!sh)return {success:true,count:0,lastRow:0,sample:[]};
  const lastRow=sh.getLastRow();
  const count=Math.max(0,lastRow-1);
@@ -3973,7 +3979,7 @@ function ascGetTimetableInfo_(){
 }
 function ascGetAlerts_(){
  const cfg=ascGetSettings_().config;
- const ss=SpreadsheetApp.getActive();
+ const ss=schoolBook69_();
  const sh=ss.getSheetByName("ASC_Timetable");
  if(!sh||sh.getLastRow()<2)return {success:true,configured:false,rows:[],message:"استورد جدول aSc أولًا"};
 
@@ -4065,7 +4071,7 @@ function ascGetAlerts_(){
    if(!match)return;
    const parts=String(timing[1][i]||"").split(/\s*[-–—]\s*/);
    const start=minutes(parts[0]),end=parts.length>1?minutes(parts[1]):null;
-   if(start!==null)sessions.push({id:Number(match[1]),start:start,end:end});
+   if(start!==null)sessions.push({id:Number(match[1]),start:end===null?start:Math.min(start,end),end:end===null?null:Math.max(start,end)});
  });
  sessions.sort((a,b)=>a.start-b.start);
  sessions.forEach((s,i)=>{
@@ -4149,7 +4155,7 @@ function getTeacherRegistrationReport_(input){
  try{
   input=input||{};
   const weekly=input.type==="weekly";
-  const ss=SpreadsheetApp.getActive(), tz=Session.getScriptTimeZone();
+  const ss=schoolBook69_(), tz=Session.getScriptTimeZone();
   const fmt=d=>Utilities.formatDate(d,tz,"yyyy-MM-dd");
   const parse=d=>{const m=String(d||"").match(/^(\d{4})-(\d{2})-(\d{2})$/);if(!m)return null;const x=new Date(Number(m[1]),Number(m[2])-1,Number(m[3]),12);return fmt(x)===d?x:null;};
   const base=parse(input.date||fmt(new Date()));
@@ -4186,14 +4192,14 @@ function getTeacherRegistrationReport_(input){
   Object.keys(byDateSession).forEach(d=>Object.keys(byDateSession[d]).forEach(k=>{
    const col=byDateSession[d][k];if(columnData[col])return;
    const range=sheet.getRange(8,col,n,1);
-   columnData[col]={values:range.getDisplayValues(),comments:range.getComments()};
+   columnData[col]={values:range.getDisplayValues(),comments:range.getNotes()};
   }));
   const out=[],seen={};
   dates.forEach(date=>{
    const d=parse(date),slot=dayMap[d.getDay()];if(!slot)return;
    schedule.forEach(r=>{
     if(Number(r[0])!==slot)return;
-    const session=Number(r[1]),className=String(r[2]||"").trim(),teacher=String(r[3]||"").trim();
+    const session=Number((cfg.periods||{})[r[1]]),className=String(r[2]||"").trim(),teacher=String(r[3]||"").trim();
     if(!(session>=1&&session<=5)||!className||!teacher)return;
     const key=[date,session,className,teacher].join("|");if(seen[key])return;seen[key]=true;
     const col=(byDateSession[date]||{})[session],data=columnData[col],idx=classRows[className]||[];
@@ -4219,46 +4225,48 @@ function getTeacherRegistrationReport_(input){
 }
 
 // Historical reports: explicit session headers only, never break columns.
-function historyColumns_(sheet, from, to, daily) {
+function historyColumns_(sheet, from, to, daily, readOnly=false) {
   const range=sheet.getRange(7,1,1,sheet.getLastColumn());
   const headers=range.getDisplayValues()[0], raw=range.getValues()[0];
-  let date=""; const out=[]; const seen={};
+  let date="",zone; const out=[]; const seen={};
   headers.forEach((h,i)=>{
     if(i<4)return;
     h=String(h||'').replace(/[٠-٩۰-۹]/g,c=>String(c.charCodeAt(0)-(c.charCodeAt(0)>=1776?1776:1632)));
-    if(raw[i] instanceof Date) h=Utilities.formatDate(raw[i],Session.getScriptTimeZone(),"yyyy-MM-dd");
+    h=h.replace(/[\u200e\u200f\u202a-\u202e]/g,"").replace(/\s*([/.–—-])\s*/g,(_,v)=>v==="–"||v==="—"?"-":v);
+    if(raw[i] instanceof Date) h=Utilities.formatDate(raw[i],zone||(zone=schoolBook69_().getSpreadsheetTimeZone()), "yyyy-MM-dd");
     const iso=h.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/), dmy=h.match(/(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})/);
     if(iso||dmy)date=iso?[iso[1],iso[2].padStart(2,'0'),iso[3].padStart(2,'0')].join('-'):[dmy[3],dmy[2].padStart(2,'0'),dmy[1].padStart(2,'0')].join('-');
     if(date<from||date>to)return;
-    const m=h.match(/(?:Session|جلسة)\s*([1-5])\b/i);
+    if(/break|استراحة|مجموع/i.test(h))return;
+    const m=h.match(/(?:Session|جلسة)[:#-]?\s*([1-5])(?!\d)/i);
     if(!daily&&!m)return;
     if(daily&&!(iso||dmy))return;
     const session=m?Number(m[1]):0;
     const key=date+'|'+session;
-    if(seen[key])throw new Error('أعمدة مكررة: '+key);
+    if(seen[key]&&!readOnly)throw new Error('أعمدة مكررة: '+key);
     seen[key]=true;out.push({date,session,col:i+1});
   });return out;
 }
 function historicalSessions_(data){
   const from=String(data.from||''),to=String(data.to||'');
   if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to)throw new Error('حدد فترة صحيحة');
-  const ss=SpreadsheetApp.getActive(), sh=ss.getSheetByName('حفظ الغياب اليومي');
+  const ss=schoolBook69_(), sh=ss.getSheetByName('حفظ الغياب اليومي');
   if(!sh)throw new Error('ورقة حفظ الغياب اليومي غير موجودة');
-  const cols=historyColumns_(sh,from,to,false), n=sh.getLastRow()-7;
+  const cols=historyColumns_(sh,from,to,false,true), n=sh.getLastRow()-7;
   if(n<=0||!cols.length)return {success:true,rows:[],message:n<=0?"لا توجد بيانات طلاب في حفظ الغياب اليومي":"لا توجد أعمدة سشنات مطابقة للتواريخ المحددة في الصف 7 من حفظ الغياب اليومي"};
   const roster=sh.getRange(8,1,n,3).getDisplayValues(), byDate={};
   const first=Math.min(...cols.map(c=>c.col)),last=Math.max(...cols.map(c=>c.col));
   const values=sh.getRange(8,first,n,last-first+1).getDisplayValues();
-  cols.forEach(c=>{(byDate[c.date]||(byDate[c.date]={}))[c.session]=c.col-first;});
+  cols.forEach(c=>{const d=byDate[c.date]||(byDate[c.date]={});(d[c.session]||(d[c.session]=[])).push(c.col-first);});
   const rows=[]; roster.forEach((r,i)=>{
     if(!r[0]||!r[2]||(data.className&&data.className!=='all'&&r[2]!==data.className))return;
     if(data.search&&!([r[0],r[1]].join(' ').includes(data.search)))return;
     Object.keys(byDate).sort().forEach(date=>{
-      const sessions=Array.from({length:5},(_,j)=>String(values[i][byDate[date][j+1]]||'').trim());
-      const available=Array.from({length:5},(_,j)=>Object.prototype.hasOwnProperty.call(byDate[date],j+1));
+      const sessions=Array.from({length:5},(_,j)=>(byDate[date][j+1]||[]).reduce((a,k)=>combineMark63_(a,values[i][k]),''));
+      const available=Array.from({length:5},(_,j)=>(byDate[date][j+1]||[]).length===1);
       rows.push({seat:r[0],name:r[1],className:r[2],date,sessions,available,absent:sessions.filter(x=>x==='غ').length});
     });
-  });return {success:true,rows};
+  });return {success:true,rows,minimum:limit_()};
 }
 function saveHistoricalSessions_(data){
   // Existing login endpoint does not issue a server session: require admin credentials for every historical write.
@@ -4266,7 +4274,7 @@ function saveHistoricalSessions_(data){
   if(!auth.success||String(auth.role).toLowerCase()!=='admin')throw new Error('يلزم حساب مدير صحيح');
   const lock=LockService.getScriptLock();lock.waitLock(20000);
   try{
-    const ss=SpreadsheetApp.getActive(),sh=ss.getSheetByName('حفظ الغياب اليومي'),summary=ss.getSheetByName('حصر الغياب');
+    const ss=schoolBook69_(),sh=ss.getSheetByName('حفظ الغياب اليومي'),summary=ss.getSheetByName('حصر الغياب');
     if(!sh||!summary)throw new Error('ورقة حفظ الغياب اليومي أو حصر الغياب غير موجودة');
     if(!/^\d{4}-\d{2}-\d{2}$/.test(String(data.date||'')))throw new Error('تاريخ غير صحيح');
     const a=attendanceStudentRow_(sh,data.seat,data.className),b=attendanceStudentRow_(summary,data.seat,data.className);
@@ -4281,13 +4289,762 @@ function saveHistoricalSessions_(data){
     if(!cols.length)throw new Error('لا توجد أعمدة سشنات في مصدر البيانات لهذا التاريخ');
     for(let j=0;j<5;j++){if(!cols.some(c=>c.session===j+1)&&data.sessions[j]!==data.original[j])throw new Error('لا يوجد عمود للسشن المطلوب');}
     changes.forEach(c=>{if(c.cell.getFormula())throw new Error('خلية المصدر تحتوي على دالة؛ لم يتم التعديل');});
-    const latest=current.filter(Boolean).pop()||'';
+    const latest=dayStatus_(current);
     const dest=summary.getRange(b.rowIndex,target[0].col);if(dest.getFormula())throw new Error('خلية الحصر تحتوي على دالة؛ لم يتم التعديل');
-    const oldDest=dest.getValue();const audit=getAuditSheet();
-    try{changes.forEach(c=>c.cell.setValue(c.status));dest.setValue(latest);SpreadsheetApp.flush();
-      if(changes.some(c=>c.cell.getDisplayValue().trim()!==c.status)||dest.getDisplayValue().trim()!==latest)throw new Error('فشل التحقق من حفظ الورقتين');
-      if(changes.length)audit.getRange(audit.getLastRow()+1,1,changes.length,9).setValues(changes.map(c=>[new Date(),auth.username,a.seat,a.name,data.date,'Session '+c.session,c.old,c.status,'تعديل تاريخي ومزامنة الحصر']));
-    }catch(e){changes.forEach(c=>c.cell.setValue(c.old));dest.setValue(oldDest);SpreadsheetApp.flush();throw e;}
+    const batch=[],items=changes.map(c=>({seat:a.seat,className:a.className,status:c.status,sessionId:c.session}));
+    syncV6_(batch,data.date,items);mirrorV6_(batch,data.date,items);commitV6_(batch);
+    auditV6_(changes.map(c=>[new Date(),auth.username,a.seat,a.name,data.date,'Session '+c.session,c.old,c.status,'تعديل تاريخي ومزامنة الحصر']));
     return {success:true,verified:true,sourceSheet:sh.getName(),summarySheet:summary.getName(),sessions:current,dailyStatus:latest};
   }finally{lock.releaseLock();}
+}
+
+function requireAdmin_(data){
+ if(!data.username||!data.password||String(login(data.username,data.password).role).toLowerCase()!=='admin')throw Error('يلزم تأكيد حساب المدير');
+}
+let dailyLimitCache_;
+function limit_(){
+ if(!dailyLimitCache_)dailyLimitCache_=Number(ascGetSettings_().config.minimum)||2;
+ return dailyLimitCache_;
+}
+function dayStatus_(values,minimum=limit_()){
+ const v=values.map(x=>String(x||'').trim());
+ if(v.filter(x=>x==='غ'||x==='غائب').length>=minimum)return 'غ';
+ if(v.some(x=>/^مرض[يى]/.test(x)))return 'مرضي';
+ return v.some(x=>['ح','غ','غائب','حاضر'].includes(x))?'ح':'';
+}
+function scheduleV6_(){
+ const cfg=ascGetSettings_().config, sh=schoolBook69_().getSheetByName('ASC_Timetable');
+ if(!sh||sh.getLastRow()<2)return [];
+ return sh.getRange(2,1,sh.getLastRow()-1,9).getDisplayValues().map(r=>({
+ day:cfg.days[r[0]],session:Number(cfg.periods[r[1]]),cl:classV6_(r[2]),teacher:r[3].trim(),subject:r[5].trim(),lang:r[6],section:r[7],religion:r[8]
+ })).filter(r=>r.day!=null&&r.day!==''&&r.session);
+}
+function classV6_(v){return String(v).replace(/\s/g,'').toUpperCase().replace(/^([123][A-D])-.*$/,'$1');}
+function teacherV6_(data){
+ const day=Number(Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'u'))%7;
+ const key=x=>String(x).toLowerCase().replace(/\s/g,'');
+ const session=data.manual?Number(data.manual):(getActiveSession().session||{}).id;
+ return {success:true,session:session||0,items:scheduleV6_().filter(r=>+r.day===day&&r.session===session&&key(r.teacher)===key(data.teacher))};
+}
+function archiveTerm63_(data){
+ if(!data.subject){
+  const report=inspectSubjectsV6_();
+  if(!report.matched)throw Error(report.message);
+  return {success:true,subjects:report.subjects};
+ }
+ const cfg=ascGetSettings_().config,profiles=profilesV6_();
+ const table=scheduleV6_().filter(x=>x.subject);
+ if(!table.some(x=>x.subject===data.subject))throw Error("حدّث قائمة المواد بعد التأكد من المطابقة والاستيراد.");
+ const {from,to,subject}=data;
+ if(![from,to].every(x=>/^20\d\d-(0[1-9]|1[012])$/.test(x))||from>to)throw Error('راجع شهور الترم');
+ const assignments=table.filter(x=>x.subject===subject);
+ const ss=schoolBook69_(),sh=ss.getSheetByName('حفظ الغياب اليومي');
+ if(!sh||sh.getLastRow()<8)throw Error('يلزم أرشيف حفظ الغياب اليومي');
+ const today=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyy-MM-dd');
+ const end=to+'-31'<today?to+'-31':today;
+ const out=new Map();
+ function read(sheet,live){
+   if(!sheet||sheet.getLastRow()<8)return;
+   const cols=historyColumns_(sheet,from+'-01',end,false,true).filter(c=>!live||c.date===today);
+   cols.forEach(c=>c.day=new Date(c.date+'T12:00:00Z').getUTCDay());
+   const first=cols.length?Math.min(...cols.map(c=>c.col)):5;
+   const last=Math.max(4,...cols.map(c=>c.col)), n=sheet.getLastRow()-7;
+   const values=last>=first?sheet.getRange(8,first,n,last-first+1).getDisplayValues():[];
+   const notes=last>=first?sheet.getRange(8,first,n,last-first+1).getNotes():[];
+   sheet.getRange(8,1,n,3).getDisplayValues().forEach(([seat,name,cl],i)=>{
+     cl=classV6_(cl);
+     if(!seat||!name)return;
+     const key=keyV6_(seat,cl),profile=profiles.get(key)||{};
+     const matches=assignments.filter(x=>x.cl===cl&&eligibleV6_(x,profile));
+     if(!matches.length)return;
+     if(!out.has(key))out.set(key,{seat,name,cl,teacher:Array.from(new Set(matches.map(x=>x.teacher))).join('، '),marks:{},subs:new Set()});
+     const student=out.get(key);
+     cols.forEach(c=>{
+       if(!matches.some(x=>+x.day===c.day&&x.session===c.session))return;
+       const v=values[i][c.col-first].trim(),note=(notes[i]||[])[c.col-first]||'';
+       const recorded=(note.match(/المادة: *([^\n]*)/)||[])[1];
+       if(recorded&&recorded.trim()!==subject)return;
+       const actual=(note.match(/المعلم: *([^\n]*)/)||[])[1];
+       const original=(note.match(/الأصلي: *([^\n]*)/)||[])[1];
+       if(actual&&original&&actual!==original)student.subs.add(actual);
+       const stamp=c.date+'|'+c.session;
+       student.marks[stamp]=combineMark63_(student.marks[stamp],v);
+     });
+   });
+ }
+ read(sh,false);
+ if(today.slice(0,7)>=from&&today.slice(0,7)<=to)read(ss.getSheetByName('Sheet1'),true);
+ const rows=Array.from(out.values()).map(({marks,subs,...r})=>{
+   const v=Object.values(marks),absent=v.filter(x=>['غ','غائب'].includes(x)).length;
+   const total=absent+v.filter(x=>['ح','حاضر'].includes(x)).length;
+   const conflicts=Object.keys(marks).filter(k=>marks[k]==="تعارض");
+   return {...r,total,absent,conflicts,substitute:Array.from(subs).join("، "),...grades65_(total,absent,conflicts,cfg)};
+ });
+ return {success:true,rows,method:cfg.method,penalty:cfg.penalty};
+}
+// Overlay daily summaries in memory only where detailed attendance is available.
+function overlayV6_(headers,rows,parse,month){
+ const targets=new Map();
+ headers.forEach((h,i)=>{const d=parse(h);if(d&&d.slice(5,7)===month)targets.set(d,i+4);});
+ const dates=Array.from(targets.keys()).sort();
+ if(!dates.length)return;
+ const roster=new Map(rows.map(r=>[classV6_(r[2])+'|'+r[0],r]));
+ const ss=schoolBook69_();
+ const today=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyy-MM-dd');
+ ['حفظ الغياب اليومي','Sheet1'].forEach(name=>{
+   const sh=ss.getSheetByName(name);
+   if(!sh||sh.getLastRow()<8||(name==='Sheet1'&&!targets.has(today)))return;
+   const groups={};
+   historyColumns_(sh,dates[0],dates[dates.length-1],false,true).forEach(c=>{
+     if(targets.has(c.date)&&(name!=='Sheet1'||c.date===today))(groups[c.date]||(groups[c.date]=[])).push(c);
+   });
+   const cols=Object.values(groups).flat().map(c=>c.col);if(!cols.length)return;
+   const first=Math.min(...cols),n=sh.getLastRow()-7;
+   const values=sh.getRange(8,first,n,Math.max(...cols)-first+1).getDisplayValues();
+   sh.getRange(8,1,n,3).getDisplayValues().forEach((r,i)=>{
+     const dest=roster.get(classV6_(r[2])+'|'+r[0]);if(!dest)return;
+     Object.keys(groups).forEach(d=>{
+       const unique={};
+       groups[d].forEach(c=>{unique[c.session]=combineMark63_(unique[c.session],values[i][c.col-first]);});
+       if(Object.values(unique).includes("تعارض"))return;
+       const status=dayStatus_(Object.values(unique));
+       if(status)dest[targets.get(d)]=status;
+     });
+   });
+ });
+}
+// One atomic Google Sheets batch, prepared under the same script lock.
+let verifiedSchoolV69_;
+function schoolBook69_(){
+ if(verifiedSchoolV69_)return verifiedSchoolV69_;
+ const id=PropertiesService.getScriptProperties().getProperty('SCHOOL_SPREADSHEET_ID');
+ if(!id)throw Error('اضبط SCHOOL_SPREADSHEET_ID على معرّف ملف المدرسة الأصلي في خصائص المشروع');
+ const ss=SpreadsheetApp.getActive()||SpreadsheetApp.openById(id);
+ if(!ss||ss.getId()!==id)throw Error('الملف المرتبط لا يطابق ملف المدرسة الأصلي');
+ verifiedSchoolV69_=ss;
+ return ss;
+}
+function validateSchoolV69(){
+ const ss=schoolBook69_();
+ if(typeof Sheets==="undefined")throw Error("أضف خدمة Google Sheets API ضمن Services");
+ const required=["Sheet1","بيانات","Users","حفظ الغياب اليومي","حصر الغياب"];
+ const missing=required.filter(name=>!ss.getSheetByName(name));
+ if(missing.length)throw Error("أوراق ناقصة "+missing.join("، "));
+ Sheets.Spreadsheets.get(ss.getId(),{fields:"spreadsheetId"});
+ const today=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd");
+ const a=ss.getSheetByName("حفظ الغياب اليومي"),b=ss.getSheetByName("حصر الغياب");
+ const ar=lookupV6_(a),br=lookupV6_(b),roster=lookupV6_(ss.getSheetByName("Sheet1"));
+ const sessions=historyColumns_(a,today,today,false).map(c=>c.session);
+ const targets=historyColumns_(b,today,today,true);
+ if(targets.some(c=>c.session))throw Error("راجع تاريخ الحصر في الصف السابع");
+ const missingSessions=[1,2,3,4,5].filter(id=>!sessions.includes(id));
+ let missingRows=0;
+ roster.forEach((_,k)=>{if(!ar.has(k)||!br.has(k))missingRows++;});
+ const result={file:ss.getName(),date:today,sessions,missingSessions,hasDailyColumn:!!targets.length,missingRows,ready:roster.size>0&&!missingRows,
+ note:"الفحص للقراءة فقط. ينشأ عمود السشن المطلوب وعمود الحصر الناقص عند الحفظ."};
+ console.log(JSON.stringify(result));
+ return result;
+}
+function commitV6_(requests){
+ const ss=schoolBook69_();
+ if(requests.length)Sheets.Spreadsheets.batchUpdate({requests},ss.getId());
+}
+function putV6_(requests,sh,row,col,value,note){
+ const cell=value?{userEnteredValue:{stringValue:String(value)}}:{};
+ if(note!==undefined)cell.note=note;
+ requests.push({updateCells:{start:{sheetId:sh.getSheetId(),rowIndex:row-1,columnIndex:col-1},rows:[{values:[cell]}],fields:'userEnteredValue'+(note!==undefined?',note':'')}});
+}
+function keyV6_(seat,cl){return classV6_(cl)+'|'+String(seat).trim();}
+function lookupV6_(sheet){
+ if(!sheet||sheet.getLastRow()<8)throw Error('راجع أوراق الحضور وصفوف الطلاب بدءًا من 8');
+ const map=new Map();
+ sheet.getRange(8,1,sheet.getLastRow()-7,3).getDisplayValues().forEach((r,i)=>{
+  if(!r[0]||!r[2])return;
+  const k=keyV6_(r[0],r[2]);
+  if(map.has(k))throw Error('تكرار رقم الجلوس داخل الفصل '+k+' في '+sheet.getName());
+  map.set(k,i+8);
+ });
+ return map;
+}
+function appendHeaderV61_(requests,sh,col,label,source){
+ if(col>sh.getMaxColumns())requests.push({appendDimension:{sheetId:sh.getSheetId(),dimension:"COLUMNS",length:1}});
+ if(source){
+   const range=c=>({sheetId:sh.getSheetId(),startRowIndex:6,endRowIndex:sh.getLastRow(),startColumnIndex:c-1,endColumnIndex:c});
+   requests.push({copyPaste:{source:range(source),destination:range(col),pasteType:"PASTE_FORMAT"}});
+ }
+ putV6_(requests,sh,7,col,label);
+}
+function periodV6_(from,to,plan){
+ const ss=schoolBook69_(),a=ss.getSheetByName('حفظ الغياب اليومي'),b=ss.getSheetByName('حصر الغياب');
+ const ar=lookupV6_(a),br=lookupV6_(b),days=new Map(),dest=new Map();
+ historyColumns_(b,from,to,true).forEach(c=>{if(c.session||dest.has(c.date))throw Error('يلزم عمود حصر واحد لكل يوم');dest.set(c.date,c.col);});
+ const cols=historyColumns_(a,from,to,false);
+ if(plan&&from===to&&from===Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd")){
+   let last=a.getLastColumn();
+   const add=Array.from(new Set(plan.ids.map(Number))).filter(id=>!cols.some(c=>c.session===id));
+   if(add.length){
+     const earlier=historyColumns_(a,"2000-01-01","2099-12-31",false,true);
+     add.forEach(id=>{
+       if(!Number.isInteger(id)||id<1||id>5)throw Error('رقم السشن غير صحيح');
+       const model=earlier.filter(c=>c.session===id).pop()||earlier[earlier.length-1];
+       appendHeaderV61_(plan.batch,a,++last,from+" - Session "+id,model&&model.col);
+       cols.push({date:from,session:id,col:last});
+     });
+   }
+   if(!dest.has(from)){
+     const model=historyColumns_(b,"2000-01-01","2099-12-31",true).pop();
+     const col=b.getLastColumn()+1;
+     appendHeaderV61_(plan.batch,b,col,from.split("-").reverse().join("/"),model&&model.col);
+     dest.set(from,col);
+   }
+ }
+ if(!cols.length)throw Error("لا توجد سشنات محفوظة في الفترة المحددة. راجع تواريخ الأرشيف");
+ cols.forEach(c=>{
+   if(!dest.has(c.date))throw Error('عمود الحصر غير موجود '+c.date);
+   if(!days.has(c.date))days.set(c.date,[]);
+   days.get(c.date).push(c);
+ });
+ function block(sh,columns){
+   columns=columns.filter(c=>c<=sh.getLastColumn());
+   if(!columns.length)return {get:()=>"",protect:()=>{}};
+   const first=Math.min(...columns),range=sh.getRange(8,first,sh.getLastRow()-7,Math.max(...columns)-first+1);
+   const v=range.getDisplayValues(),f=range.getFormulas();
+   return {get:(r,c)=>String(v[r-8][c-first]||'').trim(),protect:(r,c)=>{if(f[r-8][c-first])throw Error('خلية بها معادلة في '+sh.getName()+' '+r+'/'+c);}};
+ }
+ return {a,b,ar,br,days,dest,source:block(a,cols.map(c=>c.col)),summary:block(b,Array.from(dest.values()))};
+}
+function syncV6_(requests,date,items){
+ const p=periodV6_(date,date,{batch:requests,ids:items.map(x=>x.sessionId)}),changed=new Map(),seen=new Set();
+ items.forEach(x=>{
+  const key=keyV6_(x.seat,x.className),row=p.ar.get(key),target=p.br.get(key);
+  const cols=p.days.get(date),col=cols.find(c=>c.session===Number(x.sessionId));
+  if(!row||!target||!col)throw Error('تعذر ربط الطالب أو السشن بالورقتين '+key+' / '+x.sessionId);
+  if(seen.has(key+'|'+col.col))throw Error('سجل مكرر '+key);
+  seen.add(key+'|'+col.col);
+  if(!['','غ','ح','مرضي','مرضى'].includes(x.status))throw Error('حالة غير صالحة');
+  p.source.protect(row,col.col);
+  if(!changed.has(key))changed.set(key,cols.map(c=>p.source.get(row,c.col)));
+  changed.get(key)[cols.indexOf(col)]=x.status;
+  putV6_(requests,p.a,row,col.col,x.status,x.note);
+ });
+ changed.forEach((v,k)=>{
+   const r=p.br.get(k),c=p.dest.get(date);
+   p.summary.protect(r,c);putV6_(requests,p.b,r,c,dayStatus_(v));
+ });
+}
+function recalcV6_(data){
+ requireAdmin_(data);
+ const {from,to}=data;
+ if(![from,to].every(d=>/^20\d\d-\d\d-\d\d$/.test(d)&&new Date(d).toISOString().slice(0,10)===d)||from>to)throw Error('راجع الفترة');
+ const lock=LockService.getScriptLock();lock.waitLock(25000);
+ try{
+  const {stats,requests}=compareArchive65_(from,to,limit_());
+  if(!stats.days)throw Error("لا توجد تواريخ مشتركة صالحة في الأرشيف والحصر للفترة المطلوبة");
+  const token=Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify([from,to,limit_(),requests])));
+  if(data.apply){
+   if(token!==data.token)throw Error('تغيرت البيانات أو السياسة، أعد المعاينة');
+   verifiedCommit66_(requests,stats);
+  }
+  return {success:true,...stats,token};
+ }finally{lock.releaseLock();}
+}
+function noteV6_(r,date,session){
+ return ['المعلم: '+r.teacher,'التاريخ: '+date,'الجلسة: Session '+session,'المادة: '+(r.subject||''),'الأصلي: '+(r.originalTeacher||r.teacher)].join('\n');
+}
+function scoreV6_(total,absent,cfg){
+ if(!total)return null;
+ const value=cfg.method==='deduct'?1.5-absent*Number(cfg.penalty||0.25):1.5*(total-absent)/total;
+ return Number(Math.max(0,Math.min(1.5,value)).toFixed(2));
+}
+function groupV6_(x){
+ const s=String(x||'').toLowerCase().replace(/[\s._-]/g,'');
+ return ({علوم:'sciences',science:'sciences',رياضة:'math',رياضيات:'math',maths:'math',فرنسي:'french',فرنساوي:'french',ألماني:'german',الماني:'german',germany:'german',مسلم:'muslim',مسلمة:'muslim',اسلامي:'muslim',مسيحي:'christian',مسيحية:'christian'})[s]||s;
+}
+function eligibleV6_(r,p){
+ return ['lang','section','religion'].every(k=>!r[k]||r[k]==='all'||groupV6_(r[k])===groupV6_(p[k]));
+}
+function profilesV6_(){
+ const sh=schoolBook69_().getSheetByName(DATA_SHEET),map=new Map();
+ const rc=sh?religionColumnV61_(sh):0;
+ if(sh&&sh.getLastRow()>=8)sh.getRange(8,1,sh.getLastRow()-7,rc||6).getDisplayValues().forEach(r=>{
+   if(r[0]&&r[2])map.set(keyV6_(r[0],r[2]),{lang:r[4],section:r[5],religion:r[rc-1]});
+ });
+ return map;
+}
+
+function religionColumnV61_(sh){
+ const names=sh.getRange(7,1,1,sh.getLastColumn()).getDisplayValues()[0];
+ const hits=[];
+ names.forEach((v,i)=>{if(i>=17&&/^(الديانة|الدين|religion)$/i.test(String(v).trim()))hits.push(i+1);});
+ if(hits.length>1)throw Error("توجد أعمدة ديانة مكررة في بيانات");
+ return hits[0]||0;
+}
+function religionCellV6_(sheet,row,value){
+ let col=religionColumnV61_(sheet);
+ if(!col&&value){
+   if(!['muslim','christian'].includes(groupV6_(value)))throw Error("راجع الديانة");
+   col=Math.max(18,sheet.getLastColumn()+1);
+   if(col>sheet.getMaxColumns())sheet.insertColumnsAfter(sheet.getMaxColumns(),col-sheet.getMaxColumns());
+   sheet.getRange(7,col).setValue("الديانة");
+ }
+ if(!col){CacheService.getScriptCache().put('v6profiles',String(Date.now()),21600);return;}
+ const cell=sheet.getRange(row,col),old=cell.getDisplayValue();
+ if(value!==old){
+  if(cell.getFormula()||[old,value].some(x=>x&&!['muslim','christian'].includes(groupV6_(x))))throw Error('راجع عمود الديانة في بيانات قبل تعديل الديانة');
+  cell.setValue(value);
+ }
+ CacheService.getScriptCache().put('v6profiles',String(Date.now()),21600);
+}
+
+function inspectSubjectsV6_(){
+ const ss=schoolBook69_(),sh=ss.getSheetByName("ASC_Timetable");
+ const result={records:0,withSubject:0,matched:0,subjects:[],missingDays:[],missingPeriods:[],message:""};
+ if(!sh||sh.getLastRow()<2){result.message="الجدول فارغ. استورد ملف Excel من إعداد جدول aSc.";return result;}
+ const settings=ss.getSheetByName("ASC_Config");
+ let cfg={};
+ if(settings)settings.getDataRange().getDisplayValues().forEach(r=>{
+   if(r[0]==="config")try{cfg=JSON.parse(r[1])||{};}catch(e){}
+ });
+ const subjects=new Set(),days=new Set(),periods=new Set();
+ sh.getRange(2,1,sh.getLastRow()-1,6).getDisplayValues().forEach(row=>{
+   const [d,p,cl,t,,s]=row.map(v=>String(v||"").trim());
+   if(!d&&!p&&!cl&&!t&&!s)return;
+   result.records++;
+   const day=String((cfg.days||{})[d]),session=String((cfg.periods||{})[p]);
+   const okDay=/^[0-6]$/.test(day),okPeriod=/^[1-5]$/.test(session);
+   if(!okDay)days.add(d||"فارغ");
+   if(!okPeriod)periods.add(p||"فارغ");
+   if(!s)return;
+   result.withSubject++;
+   if(okDay&&okPeriod&&cl&&t){subjects.add(s);result.matched++;}
+ });
+ result.missingDays=Array.from(days);result.missingPeriods=Array.from(periods);
+ result.subjects=Array.from(subjects).sort();
+ const details=[];
+ if(!result.withSubject)details.push("لا توجد أسماء مواد في العمود F من ASC_Timetable. أعد استيراد جدول Excel من واجهة V6 بعد مراجعة المواد.");
+ if(days.size)details.push("أيام غير مطابقة: "+result.missingDays.join("، "));
+ if(periods.size)details.push("حصص غير مطابقة: "+result.missingPeriods.join("، "));
+ if(days.size||periods.size)details.push("راجع الأيام والحصص ثم اضغط حفظ المطابقة وحد الغياب.");
+ if(result.withSubject&&result.withSubject<result.records)details.push("عدد الصفوف دون مادة: "+(result.records-result.withSubject));
+ if(!details.length)details.push(result.matched?"جدول المواد جاهز":"راجع أسماء المعلمين والفصول.");
+ result.message=details.join(" ");
+ return result;
+}
+function diagnoseSubjectsV6(){
+ const result=inspectSubjectsV6_();
+ console.log(JSON.stringify(result));
+ return result;
+}
+
+function combineMark63_(prev,next){
+ const raw=clean66_(next).replace(/^غائبة$/,'غ').replace(/^حاضرة$/,'ح');
+ const mark=raw==='غائب'?'غ':raw==='حاضر'?'ح':raw==='مرضى'?'مرضي':raw;
+ if(!mark)return prev||'';
+ if(!prev||prev===mark)return mark;
+ return 'تعارض';
+}
+// Read-only audit. Log column letters and row numbers, never student identities.
+function diagnoseDuplicatesV63(){
+ const sheet=schoolBook69_().getSheetByName('حفظ الغياب اليومي');
+ if(!sheet)throw Error('ورقة حفظ الغياب اليومي غير موجودة');
+ const byKey={};
+ historyColumns_(sheet,'2000-01-01','2099-12-31',false,true).forEach(c=>{
+  const key=c.date+'|'+c.session;
+  (byKey[key]||(byKey[key]=[])).push(c.col);
+ });
+ const letter=n=>{let s='';while(n){n--;s=String.fromCharCode(65+n%26)+s;n=Math.floor(n/26);}return s;};
+ const n=sheet.getLastRow()-7;
+ const entries=[];
+ Object.keys(byKey).filter(k=>byKey[k].length>1).forEach(key=>{
+   const columns=byKey[key];
+   const data=columns.map(c=>n>0?sheet.getRange(8,c,n,1).getDisplayValues():[]);
+   const conflicts=[];
+   for(let i=0;i<n;i++){
+    if(data.reduce((val,col)=>combineMark63_(val,col[i][0]),'')==='تعارض')conflicts.push(i+8);
+   }
+   entries.push({key,columns:columns.map(letter),conflictCount:conflicts.length,firstRows:conflicts.slice(0,20)});
+ });
+ console.log(JSON.stringify({duplicateGroups:entries.length,entries}));return entries;
+}
+
+// V6.4 — fetch the timetable separately from the attendance matrix.
+// Never scan note fields, the archive, or live attendance for a daily-summary report.
+function read64_(ranges,raw){
+ return Sheets.Spreadsheets.Values.batchGet(schoolBook69_().getId(),{
+  ranges,majorDimension:"ROWS",valueRenderOption:raw?"UNFORMATTED_VALUE":"FORMATTED_VALUE",dateTimeRenderOption:"SERIAL_NUMBER"
+ }).valueRanges.map(x=>x.values||[]);
+}
+function schoolDay64_(v){
+ if(typeof v==='number')return v>=36526&&v<73051?new Date((Math.floor(v)-25569)*86400000).toISOString().slice(0,10):"";
+ const s=String(v||"").replace(/[٠-٩۰-۹]/g,c=>String(c.charCodeAt(0)-(c.charCodeAt(0)>=1776?1776:1632))).replace(/[\u200e\u200f\u202a-\u202e\s]/g,"");
+ const parts=s.match(/^(\d{1,4})[-/.](\d{1,2})[-/.](\d{1,4})$/);
+ if(!parts)return "";
+ const [a,b,c]=parts.slice(1).map(Number),year=a>=2000?a:c,day=a>=2000?c:a;
+ if(year<2000||year>2099)return "";
+ const dt=new Date(Date.UTC(year,b-1,day));
+ return dt.getUTCFullYear()===year&&dt.getUTCMonth()===b-1&&dt.getUTCDate()===day?dt.toISOString().slice(0,10):"";
+}
+function column64_(n){
+ let s="";while(n){n--;s=String.fromCharCode(65+n%26)+s;n=Math.floor(n/26);}return s;
+}
+function subjects64_(cfgRows,table){
+ const setting=cfgRows.find(r=>r[0]==="config");
+ const cfg=setting?JSON.parse(setting[1]):{};
+ const map=new Map();
+ table.forEach(row=>{
+  const [d,p,c,t,,s,lang,section,religion]=row;
+  const day=String((cfg.days||{})[d]),session=String((cfg.periods||{})[p]),subject=String(s||"").trim();
+  const cl=classV6_(c||"");
+  if(!subject||!cl||!t||!/^\d$/.test(day)||+day>6||! /^[1-5]$/.test(session))return;
+  if(!map.has(subject))map.set(subject,new Map());
+  const byClass=map.get(subject);
+  if(!byClass.has(cl))byClass.set(cl,[]);
+  byClass.get(cl).push({day:+day,session:+session,teacher:String(t).trim(),lang,section,religion});
+ });
+ if(!map.size)throw Error("راجع العمود F في ASC_Timetable ومطابقة الأيام والسشنات");
+ return {cfg,map,subjects:Array.from(map.keys()).sort()};
+}
+function termV6_(data){
+ if(data.source==="sessions"&&data.subject)return archiveTerm63_(data);
+ const started=Date.now(),list=!data.subject&&!data.allSubjects;
+ let cache,key;
+ try{
+  cache=CacheService.getScriptCache();key="subjects64:"+schoolBook69_().getId();
+  if(list&&!data.refresh){
+   const cached=cache.get(key);if(cached)return JSON.parse(cached);
+  }
+ }catch(e){cache=null;}
+ const ranges=["'ASC_Config'!A1:B","'ASC_Timetable'!A2:I"];
+ if(!list)ranges.push("'حصر الغياب'!7:7","'بيانات'!7:7");
+ const [config,table,header,profileHeader]=read64_(ranges,true);
+ const {cfg,map,subjects}=subjects64_(config,table);
+ const result={success:true,source:"summary",subjects,method:cfg.method||"ratio",penalty:Number(cfg.penalty||0.25)};
+ if(cache){try{cache.put(key,JSON.stringify(result),180);}catch(e){}}
+ if(list)return result;
+ const {from,to}=data;
+ if(![from,to].every(x=>/^20\d\d-(0[1-9]|1[012])$/.test(x))||from>to)throw Error("راجع شهور الترم");
+ if(!data.allSubjects&&!map.has(data.subject))throw Error("حدّث قائمة المواد");
+ const today=Utilities.formatDate(new Date(),Session.getScriptTimeZone(),"yyyy-MM-dd");
+ const dates=new Map();
+ (header[0]||[]).forEach((h,i)=>{
+  if(i<4)return;
+  const date=schoolDay64_(h);
+  if(!date||date>today||date.slice(0,7)<from||date.slice(0,7)>to)return;
+  if(!dates.has(date))dates.set(date,[]);
+  dates.get(date).push(i);
+ });
+ if(!dates.size)throw Error("لا توجد أعمدة تواريخ في حصر الغياب ضمن هذه الفترة حتى اليوم");
+ const dayGroups=Array.from({length:7},()=>[]);
+ const all=Array.from(dates.values()).flat(),first=Math.min(...all),last=Math.max(...all);
+ Array.from(dates.keys()).sort().forEach(date=>dayGroups[new Date(date+"T12:00:00Z").getUTCDay()].push({date,indices:dates.get(date).map(i=>i-first)}));
+ const selected=data.allSubjects?subjects:[data.subject];
+ const sets=selected.flatMap(s=>Array.from(map.get(s).values()).flat());
+ const filtered=sets.some(r=>["lang","section","religion"].some(k=>r[k]&&r[k]!=="all"));
+ const needReligion=sets.some(r=>r.religion&&r.religion!=="all");
+ const rc=(profileHeader[0]||[]).findIndex((v,i)=>i>=17&&/^(الديانة|الدين|religion)$/i.test(String(v).trim()))+1;
+ const reads=["'حصر الغياب'!A8:D","'حصر الغياب'!"+column64_(first+1)+"8:"+column64_(last+1)];
+ if(filtered)reads.push("'بيانات'!A8:F");
+ if(needReligion&&rc)reads.push("'بيانات'!"+column64_(rc)+"8:"+column64_(rc));
+ const [roster,marks,profiles=[],religions=[]]=read64_(reads,false);
+ const profileMap=new Map(),codeMap=new Map();
+ profiles.forEach((v,i)=>{
+  const profile={lang:v[4],section:v[5],religion:(religions[i]||[])[0]};
+  if(v[0]&&v[2])profileMap.set(keyV6_(v[0],v[2]),profile);
+  if(v[3])codeMap.set(String(v[3]).trim(),profile);
+ });
+ const students=new Map(),seen=new Set();
+ roster.forEach(([seat,name,cls,code],i)=>{
+   if(!seat||!name||!cls)return;
+   const cl=classV6_(cls),key=keyV6_(seat,cl);
+   if(seen.has(key))throw Error("تكرار رقم الجلوس داخل الفصل في حصر الغياب "+key);
+   seen.add(key);
+   const profile=(code&&codeMap.get(String(code).trim()))||profileMap.get(key)||{};
+   const values=marks[i]||[];
+   const week=dayGroups.map(days=>{
+    const abs=[],conflicts=[];let registered=0;
+    days.forEach(({date,indices})=>{
+      let status="";
+      indices.forEach(k=>{
+       const mark=String(values[k]||"").replace(/[\u200e\u200f]/g,"").trim();
+       if(["غ","غائب","ح","حاضر","مرضي","مرضى"].includes(mark))status=combineMark63_(status,mark);
+      });
+      if(status==="تعارض")conflicts.push(date);
+      if(status==="غ")abs.push(date);
+      if(status==="غ"||status==="ح")registered++;
+    });
+    return {abs,conflicts,registered};
+   });
+   if(!students.has(cl))students.set(cl,[]);
+   students.get(cl).push({seat,name,cl,profile,week});
+ });
+ const reports=Object.create(null);
+ selected.forEach(subject=>{
+  const rows=[];
+  map.get(subject).forEach((lessons,cl)=>{
+   const plans=new Map();
+   (students.get(cl)||[]).forEach(({seat,name,profile,week})=>{
+    const group=JSON.stringify([profile.lang,profile.section,profile.religion]);
+    if(!plans.has(group)){
+      const names=new Set(),slots=new Map();
+      lessons.filter(r=>eligibleV6_(r,profile)).forEach(r=>{
+       names.add(r.teacher);
+       if(!slots.has(r.day))slots.set(r.day,new Set());
+       slots.get(r.day).add(r.session);
+      });
+      plans.set(group,{teacher:Array.from(names).join("، "),slots});
+    }
+    const {teacher,slots}=plans.get(group);
+    if(!slots.size)return;
+    let total=0,absent=0;const absenceDates=[],conflicts=[];
+    slots.forEach((sessions,day)=>{
+      const w=week[day];total+=w.registered*sessions.size;absent+=w.abs.length*sessions.size;
+      absenceDates.push(...w.abs);conflicts.push(...w.conflicts);
+    });
+    rows.push({seat,name,cl,teacher,total,absent,absentDays:absenceDates.length,absenceDates:absenceDates.sort(),conflicts,...grades65_(total,absent,conflicts,cfg)});
+   });
+  });
+  reports[subject]=rows;
+ });
+ result.dateCount=dates.size;result.serverMs=Date.now()-started;
+ if(data.allSubjects)result.reports=reports;else result.rows=reports[data.subject];
+ return result;
+}
+
+function clearList64_(){
+ try{CacheService.getScriptCache().remove("subjects64:"+schoolBook69_().getId());}catch(e){}
+}
+
+function grades65_(total,absent,conflicts,cfg){
+ const attendance=conflicts.length?"مراجعة":scoreV6_(total,absent,cfg);
+ return {attendance,participation:3.5,score:attendance};
+}
+// Shared plan for automatic policy saves and manual date-range recalculation.
+// Read only. The caller commits the requested settings and the plan atomically.
+function compareArchive65_(from,to,minimum){
+ const book=schoolBook69_(),src=book.getSheetByName('حفظ الغياب اليومي'),dst=book.getSheetByName('حصر الغياب');
+ const students=roster66_(src),targets=roster66_(dst);
+ const stats={minimum,days:0,checked:0,skipped:0,protected:0,missingStudents:0,missingDates:0,count:0,toPresent:0,toAbsent:0,examples:[]};
+ Object.assign(stats,{special:0,formulas:0,conflicts:0,byCode:0,noArchive:0,unrecordedAbsent:0,blocked:[]});
+ const requests=[],days=new Map(),columns=new Map();
+ historyColumns_(dst,from,to,true,true).forEach(x=>{
+   columns.set(x.date,columns.has(x.date)||x.session?0:x.col);
+ });
+ historyColumns_(src,from,to,false,true).forEach(x=>{
+   if(!days.has(x.date))days.set(x.date,[]);
+   days.get(x.date).push(x);
+ });
+ const dates=Array.from(days.keys()).filter(d=>columns.get(d)>0).sort();
+ stats.noArchive=Array.from(columns.keys()).filter(d=>!days.has(d)).length;stats.missingDates=days.size-dates.length;stats.days=dates.length;
+ if(!dates.length)return {stats,requests};
+ const first=Math.min(...dates.map(d=>columns.get(d))),last=Math.max(...dates.map(d=>columns.get(d)));
+ const dest=dst.getRange(8,first,dst.getLastRow()-7,last-first+1);
+ const existing=dest.getDisplayValues(),formulas=dest.getFormulas();
+ const people=[],used=new Set();
+ stats.identityMatches=[];stats.identityReview=[];
+ students.rows.forEach(s=>{
+   const r=s.row;
+   const {match,exact,reason,candidate}=identity68_(s,students,targets);
+   if(!match){
+     stats.missingStudents++;
+     if(stats.identityReview.length<20)stats.identityReview.push([r,candidate||null,reason]);
+     return;
+   }
+   if(reason==='fallback')stats.identityMatches.push([r,match.row]);
+   if(used.has(match.row))throw Error('تعارض مطابقة صف الحصر '+match.row);
+   used.add(match.row);
+   if(exact)stats.byCode++;
+   people.push({r,target:match.row});
+ });
+ people.sort((a,b)=>a.target-b.target);
+ const sourceCols=dates.flatMap(d=>days.get(d).map(c=>c.col));
+ const start=Math.min(...sourceCols),end=Math.max(...sourceCols);
+ const archive=src.getRange(8,start,src.getLastRow()-7,end-start+1).getDisplayValues();
+ const id=dst.getSheetId();
+ dates.forEach(date=>{
+   const c=columns.get(date),offset=c-first,cols=days.get(date);
+   let run=null,previous=-1;
+   people.forEach(({r,target})=>{
+     const statuses=['','','','',''];
+     for(const col of cols){
+       const mark=String(archive[r-8][col.col-start]||'').trim();
+       if(mark)statuses[col.session-1]=combineMark63_(statuses[col.session-1],mark);
+     }
+     const old=combineMark63_('',existing[target-8][offset]);
+     const cell=column64_(c)+target;
+     function blocked(reason){
+       stats[reason]++;
+       if(stats.blocked.length<8)stats.blocked.push([date,cell,reason]);
+     }
+     if(!statuses.some(Boolean)){
+       stats.skipped++;
+       if(old==='غ')blocked('unrecordedAbsent');
+       return;
+     }
+     if(formulas[target-8][offset]){stats.protected++;blocked('formulas');return;}
+     if(!['','غ','ح'].includes(old)){stats.protected++;blocked('special');return;}
+     if(statuses.some(x=>!['','غ','ح','مرضي'].includes(x))){
+       stats.protected++;blocked('conflicts');return;
+     }
+     const status=dayStatus_(statuses,minimum);
+     if(!status){stats.skipped++;return;}
+     stats.checked++;
+     if(combineMark63_('',old)===status)return;
+     if(status==='ح'&&['غ','غائب'].includes(old))stats.toPresent++;
+     if(status==='غ'&&['ح','حاضر'].includes(old))stats.toAbsent++;
+     if(stats.examples.length<8)stats.examples.push([date,cell,statuses.filter(m=>m==='غ').length+' غياب',old||'—','إلى',status].join(' '));
+     if(!run||target!==previous+1){
+       run={start:{sheetId:id,rowIndex:target-1,columnIndex:c-1},rows:[],fields:'userEnteredValue'};
+       requests.push({updateCells:run});
+     }
+     run.rows.push({values:[{userEnteredValue:{stringValue:status}}]});
+     previous=target;stats.count++;
+   });
+ });
+ return {stats,requests};
+}
+
+function clean66_(v){
+ return String(v==null?'':v).normalize('NFKC').replace(/[\u061c\u0640\u064b-\u065f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,'')
+ .replace(/[٠-٩۰-۹]/g,c=>String(c.charCodeAt(0)%16)).trim();
+}
+function roster66_(sheet){
+ if(!sheet||sheet.getLastRow()<8)throw Error('راجع ورقتي حفظ الغياب اليومي وحصر الغياب والصف 8');
+ const rows=[],codes=new Map(),keys=new Map();
+ function add(map,id,item){if(id)map.set(id,map.has(id)?null:item);}
+ sheet.getRange(8,1,sheet.getLastRow()-7,4).getDisplayValues().forEach((v,i)=>{
+   const seat=clean66_(v[0]),cl=clean66_(v[2]),code=clean66_(v[3]);
+   const key=seat&&cl?keyV6_(seat,cl):'';
+   if(!code&&!key)return;
+   const item={row:i+8,code,key,name:clean66_(v[1]).replace(/\s+/g,' '),cl:cl.toUpperCase().replace(/\s/g,'')};
+   rows.push(item);add(codes,code,item);add(keys,key,item);
+ });
+ return {rows,codes,keys};
+}
+function verifiedCommit66_(requests,stats){
+ const book=schoolBook69_(),id=book.getSheetByName('حصر الغياب').getSheetId();
+ const changes=requests.map(r=>r.updateCells).filter(u=>u&&u.start.sheetId===id);
+ commitV6_(requests);
+ stats.verified=0;
+ if(!stats.count)return;
+ const first=Math.min(...changes.map(u=>u.start.columnIndex));
+ const last=Math.max(...changes.map(u=>u.start.columnIndex));
+ const end=Math.max(...changes.map(u=>u.start.rowIndex+u.rows.length));
+ const range="'حصر الغياب'!"+column64_(first+1)+"8:"+column64_(last+1)+end;
+ const data=Sheets.Spreadsheets.Values.get(book.getId(),range).values||[];
+ const missed=[];
+ changes.forEach(u=>u.rows.forEach((row,i)=>{
+   const r=u.start.rowIndex+i,c=u.start.columnIndex;
+   if((data[r-7]||[])[c-first]===row.values[0].userEnteredValue.stringValue)stats.verified++;
+   else if(missed.length<6)missed.push(column64_(c+1)+(r+1));
+ }));
+ if(stats.verified!==stats.count)throw Error('تم إرسال التعديلات وتأكد حفظ '+stats.verified+' من '+stats.count+' فقط. راجع حصر الغياب في '+missed.join('، '));
+}
+function diagnoseSyncV66(){return runSync66_(false);}
+function applySyncV66(){return runSync66_(true);}
+function runSync66_(apply){
+ const lock=LockService.getScriptLock();lock.waitLock(25000);
+ try{
+   const book=schoolBook69_(),sh=book.getSheetByName('ASC_Config');
+   const cfg=sh&&sh.getDataRange().getDisplayValues().slice(1).filter(r=>r[0]==='config');
+   if(!cfg||cfg.length!==1)throw Error('راجع سجل config في ASC_Config');
+   const minimum=Number(JSON.parse(cfg[0][1]).minimum);
+   if(!Number.isInteger(minimum)||minimum<1||minimum>5)throw Error('احفظ حد الغياب من إعدادات المدير أولاً');
+   const today=Utilities.formatDate(new Date(),book.getSpreadsheetTimeZone(),'yyyy-MM-dd');
+   const {stats,requests}=compareArchive65_('2000-01-01',today,minimum);
+   if(apply)verifiedCommit66_(requests,stats);
+   const result={file:book.getName(),apply,through:today,...stats};
+   console.log(JSON.stringify(result));return result;
+ }finally{lock.releaseLock();}
+}
+
+function identity68_(s,a,b){
+ const {code,key}=s;
+ const exact=code&&a.codes.get(code)&&b.codes.get(code);
+ if(exact)return {match:exact,exact:true};
+ const t=key&&a.keys.get(key)===s&&b.keys.get(key);
+ if(!t)return {reason:'لا توجد مطابقة فريدة لرقم الجلوس والفصل'};
+ const reject=reason=>({candidate:t.row,reason});
+ const duplicate=code&&a.codes.get(code)===null||t.code&&b.codes.get(t.code)===null;
+ if(duplicate||code&&t.code&&code!==t.code||t.code&&a.codes.has(t.code)||code&&b.codes.has(code)){
+   if(s.cl!==t.cl)return reject('اختلاف الفصل أو الشعبة');
+   if(!s.name||s.name!==t.name||s.name.split(' ').length<2)return reject('راجع الاسم الكامل في العمود B');
+   if(t.code&&b.codes.get(t.code)===t&&a.codes.get(t.code)&&a.codes.get(t.code)!==s)
+     return reject('الكود الفريد يحجز صف الحصر لطالب آخر');
+   return {match:t,reason:'fallback'};
+ }
+ return {match:t};
+}
+function applySyncV68(){return runSync66_(true);}
+function diagnoseSyncV68(){return runSync66_(false);}
+// إضافة مستقلة إلى V6.8 للقراءة فقط. لا تستبدل doGet.gs.
+function auditRemainingV68(){
+ const book=schoolBook69_(),src=book.getSheetByName('حفظ الغياب اليومي'),dst=book.getSheetByName('حصر الغياب');
+ const cfg=book.getSheetByName('ASC_Config').getDataRange().getDisplayValues().filter(r=>r[0]==='config');
+ if(cfg.length!==1)throw Error('راجع إعدادات المدير');
+ const minimum=Number(JSON.parse(cfg[0][1]).minimum);
+ if(!Number.isInteger(minimum)||minimum<1||minimum>5)throw Error('راجع الحد');
+ const end=Utilities.formatDate(new Date(),book.getSpreadsheetTimeZone(),'yyyy-MM-dd');
+ const a=roster66_(src),b=roster66_(dst),matched=new Map(),unmatched=[];
+ for(const s of a.rows){
+   const {match:t,candidate,reason}=identity68_(s,a,b);
+   if(!t){
+     unmatched.push({archive:s.row,summaryCandidate:candidate||null,reason});
+   }else{
+     if(matched.has(t.row))throw Error('تكرار مطابقة صف '+t.row);
+     matched.set(t.row,s.row);
+   }
+ }
+ const days=new Map(),dates=new Map();
+ for(const x of historyColumns_(src,'2000-01-01',end,false,true)){
+   if(!days.has(x.date))days.set(x.date,[]);
+   days.get(x.date).push(x);
+ }
+ for(const x of historyColumns_(dst,'2000-01-01',end,true,true)){
+   if(!dates.has(x.date))dates.set(x.date,[]);
+   dates.get(x.date).push(x);
+ }
+ function grid(sheet){return sheet.getRange(8,1,sheet.getLastRow()-7,sheet.getLastColumn()).getDisplayValues();}
+ const raw=grid(src),daily=grid(dst),counts={},examples={},special={};
+ function add(reason,cell,date,row,n){
+   counts[reason]=(counts[reason]||0)+1;
+   const list=examples[reason]||(examples[reason]=[]);
+   if(list.length<12)list.push([cell,date,row||null,n]);
+ }
+ let valid=0;
+ for(const t of b.rows){
+   const r=matched.get(t.row);
+   for(const [date,cols] of dates){
+     for(const x of cols){
+       const mark=combineMark63_('',daily[t.row-8][x.col-1]);
+       if(!mark||mark==='ح')continue;
+       const cell=column64_(x.col)+t.row;
+       if(mark!=='غ'){
+         if(r&&days.has(date)&&days.get(date).some(c=>clean66_(raw[r-8][c.col-1]))){
+           const label=['مرضي','إذن','اذن','عذر','معذور','مأمورية'].includes(mark)?mark:'أخرى';
+           special[label]=(special[label]||0)+1;
+         }
+         continue;
+       }
+       if(!r){add('unmatched',cell,date);continue;}
+       if(cols.length!==1||x.session){add('duplicateDate',cell,date,r);continue;}
+       if(!days.has(date)){add('noArchive',cell,date,r);continue;}
+       const marks=['','','','',''];
+       for(const c of days.get(date))marks[c.session-1]=combineMark63_(marks[c.session-1],raw[r-8][c.col-1]);
+       if(!marks.some(Boolean)){add('empty',cell,date,r);continue;}
+       if(marks.some(m=>!['','ح','غ','مرضي'].includes(m))){add('conflict',cell,date,r);continue;}
+       const n=marks.filter(m=>m==='غ').length;
+       if(n>=minimum)valid++;
+       else add('belowLimit',cell,date,r,n);
+     }
+   }
+ }
+ const out={minimum,valid,counts,examples,special,unmatched:unmatched.slice(0,20),summaryRowsWithoutMatch:b.rows.filter(t=>!matched.has(t.row)).map(t=>t.row).slice(0,20)};
+ console.log(JSON.stringify(out));return out;
+}
+
+function diagnoseSyncV69(){return runSync66_(false);}
+function applySyncV69(){
+ const sync=runSync66_(true);
+ const audit=auditRemainingV68();
+ return {sync,audit};
 }

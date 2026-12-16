@@ -1,3 +1,5 @@
+import {reportWorkbook} from "./reportWorkbook";
+import {exportPagedPdf} from "./historicalPdf";
 import React,{ useEffect, useState, useRef } from "react";
 
 import {
@@ -25,8 +27,8 @@ import {
 import { DataGrid } from "@mui/x-data-grid";
 import { callAPI } from "../api";
 
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
+
+
 
 function LabelBox({ title, children }){
 
@@ -191,11 +193,11 @@ function Attendance({ user }){
   }
 
   async function loadData(){
-    const CACHE_KEY = "attendance_init_browser_v5";
+    const CACHE_KEY = "test_attendance_init_v6";
     let cached = null;
     // Migrate the already-populated V4 cache so selectors can appear immediately after this update.
     try{
-      const raw = localStorage.getItem(CACHE_KEY) || localStorage.getItem("attendance_init_browser_v4");
+      const raw = localStorage.getItem(CACHE_KEY);
       if(raw) cached = JSON.parse(raw);
     }catch(_e){}
 
@@ -230,11 +232,52 @@ function Attendance({ user }){
     }finally{setLoading(false);}
   }
 
+  const [religion,setReligion]=useState("all"),[replacement,replaceBy]=useState(""),[lessons,L]=useState([]),[lesson,selectLesson]=useState("");
+  const applicable=lessons.filter(x=>x.cl===selectedClass.toUpperCase().split("-")[0].trim());
+  const currentLesson=lesson===""?{}:applicable[Number(lesson)]||{};
+  function resetRoster(){
+    requestId.current++;setLoading(false);setStudents([]);
+  }
+  function applyLesson(items,cl,index){
+    resetRoster();
+    const options=items.filter(x=>x.cl===cl.toUpperCase().split("-")[0].trim());
+    const value=index??(options.length===1?"0":"");
+    selectLesson(value);
+    const choice=value!==""?options[Number(value)]:null;
+    setLang(choice?.lang||"all");setSection(choice?.section||"all");setReligion(choice?.religion||"all");
+    setSelectedClass(cl);
+  }
+  const [matches,setMatches]=useState([]);
+  const [hint,setHint]=useState("");
+  const [matching,setMatching]=useState(false);
+  const requestId=useRef(0);
+  const sessionKey=manualSession||activeSession?.id||0;
+  useEffect(()=>{
+    let valid=true;
+    setMatches([]);L([]);selectLesson("");
+    if(!teacher){setHint("");setMatching(false);return;}
+    requestId.current++;
+    setStudents([]);setSelectedClass("");setLoading(false);
+    setHint("جارٍ مطابقة المعلم مع الجدول…");setMatching(true);
+    callAPI("teacherV6",{teacher,manual:manualSession}).then(res=>{
+      if(!valid)return;
+      if(!res.success)throw Error(res.error);
+      const list=classes.filter(c=>res.items.some(r=>r.cl===String(c).toUpperCase().split("-")[0].trim()));
+      setMatches(list);
+      L(res.items);applyLesson(res.items,list.length===1?list[0]:"");
+      setHint(!res.session?"لا توجد سشن نشطة الآن":!list.length?"لا يوجد فصل مطابق لهذا المعلم في السشن المحددة":(list.length>1?"اختر الفصل من الفصول المطابقة":"الفصل "+list[0])+" • "+[...new Set(res.items.map(x=>x.subject))].join("، "));
+    }).catch(()=>{if(valid)setHint("تعذرت مطابقة الجدول، راجع إعدادات aSc");})
+      .finally(()=>{if(valid)setMatching(false);});
+    return ()=>{valid=false;};
+  },[teacher,sessionKey,manualSession,classes]);
+
   async function loadStudents(){
+    if(matching||(applicable.length&&lesson==="")){showMessage("اختر حصة المادة أولًا","warning");return;}
+    const id=++requestId.current;
     if(!selectedClass){showMessage("اختر الفصل أولًا","warning");return;}
     // Persistent browser cache: show the class immediately on repeat visits.
     // A live refresh runs in the background and updates today's status without blocking the button.
-    const cacheKey="attendance_students_v8_fast|"+[selectedClass,lang,section].join("|");
+    const cacheKey="test_students_v6|"+[selectedClass,lang,section,religion].join("|");
     let hadCached=false;
     try{
       const raw=localStorage.getItem(cacheKey) || sessionStorage.getItem(cacheKey);
@@ -254,7 +297,8 @@ function Attendance({ user }){
     if(!hadCached)setLoading(true);
     const started=performance.now();
     try{
-      const response=await callAPI("getAttendanceStudentsFast",{className:selectedClass,lang,section});
+      const response=await callAPI("getAttendanceStudentsFast",{className:selectedClass,lang,section,religion});
+      if(id!==requestId.current)return;
       if(!response?.success||!Array.isArray(response.students)) throw new Error(response?.error||"تعذر تحميل الطلاب");
       const arr=response.students.map((s,index)=>({id:index,seat:String(s.seat??"").trim(),name:s.name,sheetRow:Number(s.sheetRow||0),absent:false,todayStatus:s.todayStatus||"لم يسجل"}));
       setStudents(arr);
@@ -300,7 +344,7 @@ function Attendance({ user }){
     const selectedSession=normalizeSession(manualSession?sessions.find(x=>String(x.id)===String(manualSession)):activeSession);
     if(!selectedSession){showMessage("لا توجد Session للحفظ","warning");return;}
     if(!students.length){showMessage("قم بتحميل الطلاب أولًا","warning");return;}
-    const records=students.map(s=>({seat:String(s.seat).trim(),sheetRow:Number(s.sheetRow||0),className:selectedClass,status:s.absent?"غ":"ح",teacher:teacher,sessionId:Number(selectedSession.id),sessionName:selectedSession.name}));
+    const records=students.map(s=>({seat:String(s.seat).trim(),sheetRow:Number(s.sheetRow||0),className:selectedClass,status:s.absent?"غ":"ح",teacher:replacement||teacher,originalTeacher:teacher,subject:currentLesson.subject||"",sessionId:Number(selectedSession.id),sessionName:selectedSession.name}));
     saveInFlight.current=true;
     setSaving(true);
     try{
@@ -315,7 +359,12 @@ function Attendance({ user }){
         }catch(verificationError){showMessage("حالة الحفظ غير مؤكدة: تعذر التحقق من الشيت. لا تضغط حفظ مرة أخرى قبل مراجعة البيانات.","warning");return;}
       }
       if(result?.success){
-        setStudents(prev=>prev.map(s=>({...s,todayStatus:s.absent?"غائب":"حاضر"})));
+        const current=requestId.current;
+        callAPI("getAttendanceStudentsFast",{className:selectedClass,lang,section,religion}).then(x=>{
+          if(current!==requestId.current||!x.success)return;
+          const status=new Map(x.students.map(r=>[String(r.seat).trim(),r.todayStatus]));
+          setStudents(prev=>prev.map(s=>({...s,todayStatus:status.get(s.seat)||s.todayStatus})));
+        }).catch(()=>showMessage("تم الحفظ، أعد تحميل الطلاب لتحديث حالة اليوم","warning"));
         setSaveSuccessOpen(true);
         // Refresh independently; never delay the save confirmation.
         loadTodaySummary();
@@ -479,7 +528,7 @@ function Attendance({ user }){
         const date=String(r.date||"");
         if(!date) return;
         if(!grouped[date]) grouped[date]=[];
-        grouped[date].push({rowIndex:Number(r.rowIndex||0),colIndex:Number(r.colIndex||0),sessionName:r.sessionName||"Session",status:String(r.status||"")});
+        grouped[date].push({...r,rowIndex:Number(r.rowIndex||0),colIndex:Number(r.colIndex||0),sessionName:r.sessionName||"Session",status:String(r.status||"")});
       });
       // Show ONLY dates that contain at least one actual absence status (غ).
       // Keep all sessions of an absent date visible so the admin can edit that whole day.
@@ -502,7 +551,7 @@ function Attendance({ user }){
     if(!dateEditStudent || !dateEditSessions.length) return;
     const records=[];
     dateEditSessions.forEach(day=>day.sessions.forEach(s=>records.push({
-      rowIndex:Number(s.rowIndex||0),colIndex:Number(s.colIndex||0),status:s.status,
+      ...s,rowIndex:Number(s.rowIndex||0),colIndex:Number(s.colIndex||0),status:s.status,
       seat:dateEditStudent.seat,date:day.date,sessionName:s.sessionName||"Session"
     })));
     setDateEditBusy(true);
@@ -708,206 +757,18 @@ function Attendance({ user }){
 
   }
 
-  async function printClassPDF(){
-
-    if(!selectedClass){
-      showMessage("اختر الفصل أولًا","warning");
-      return;
-    }
-
-    if(students.length === 0){
-      showMessage("قم بتحميل الطلاب أولًا","warning");
-      return;
-    }
-
+  async function attendanceExport(all,excel){
+    const data=all?filteredAllAbsent.map((r,i)=>[i+1,r.seat,r.name,r.className,r.sessions.join("، ")]):
+     students.map((r,i)=>[i+1,r.seat,r.name,r.todayStatus,r.absent?"غ":"ح"]);
+    if(!data.length){showMessage("لا توجد بيانات للتصدير","warning");return;}
+    const header=all?["م","رقم الجلوس","اسم الطالب","الفصل","سشنات الغياب"]:["م","رقم الجلوس","اسم الطالب","حالة اليوم","اختيار السشن"];
+    const title=all?"غياب اليوم • جميع الفصول":"كشف الفصل • "+(replacement||teacher)+" • "+(currentLesson.subject||"")+" • Session "+sessionKey;
+    const date=new Date().toLocaleDateString("ar-EG",{timeZone:"Africa/Cairo"}),cl=all?(allAbsentClass==="all"?"الكل":allAbsentClass):selectedClass;
+    const filename=all?"today-absence":"class-attendance";
     try{
-
-      const selectedSession =
-        manualSession
-          ? sessions.find(x => String(x.id) === String(manualSession))
-          : activeSession;
-
-      const now = new Date();
-
-      const dateText =
-        now.toLocaleDateString("ar-EG",{
-          weekday:"long",
-          year:"numeric",
-          month:"long",
-          day:"numeric"
-        });
-
-      const container =
-        document.createElement("div");
-
-      container.style.position = "absolute";
-      container.style.left = "-9999px";
-      container.style.top = "0";
-      container.style.width = "1100px";
-      container.style.padding = "25px";
-      container.style.background = "#ffffff";
-      container.style.direction = "rtl";
-      container.style.fontFamily = "Arial, Tahoma, sans-serif";
-      container.style.color = "#111827";
-
-      container.innerHTML = `
-        <div style="width:100%;direction:rtl;text-align:right;">
-
-          <h2 style="
-            text-align:center;
-            margin:0 0 18px 0;
-            font-size:26px;
-            color:#0f172a;
-          ">
-            كشف تسجيل الغياب
-          </h2>
-
-          <div style="
-            display:flex;
-            justify-content:space-between;
-            gap:12px;
-            font-weight:bold;
-            margin-bottom:16px;
-            font-size:15px;
-          ">
-            <div>الفصل: ${selectedClass}</div>
-            <div>المعلم: ${teacher || "-"}</div>
-            <div>Session: ${selectedSession ? selectedSession.name : "-"}</div>
-            <div>التاريخ: ${dateText}</div>
-          </div>
-
-          <table style="
-            width:100%;
-            border-collapse:collapse;
-            font-size:14px;
-            direction:rtl;
-          ">
-            <thead>
-              <tr>
-                <th style="border:1px solid #333;padding:8px;background:#e5e7eb;text-align:center;">م</th>
-                <th style="border:1px solid #333;padding:8px;background:#e5e7eb;text-align:center;">رقم الجلوس</th>
-                <th style="border:1px solid #333;padding:8px;background:#e5e7eb;text-align:center;">اسم الطالبة</th>
-                <th style="border:1px solid #333;padding:8px;background:#e5e7eb;text-align:center;">الحالة</th>
-              </tr>
-            </thead>
-
-            <tbody>
-              ${students.map((s,index)=>{
-
-                const isAbsent =
-                  s.todayStatus === "غائب" ||
-                  s.absent;
-
-                return `
-                  <tr>
-                    <td style="border:1px solid #333;padding:8px;text-align:center;">
-                      ${index + 1}
-                    </td>
-
-                    <td style="border:1px solid #333;padding:8px;text-align:center;">
-                      ${s.seat || ""}
-                    </td>
-
-                    <td style="border:1px solid #333;padding:8px;text-align:center;">
-                      ${s.name || ""}
-                    </td>
-
-                    <td style="
-                      border:1px solid #333;
-                      padding:8px;
-                      text-align:center;
-                      font-weight:bold;
-                      color:${isAbsent ? "#dc2626" : "#16a34a"};
-                    ">
-                      ${isAbsent ? "غائب" : "حاضر"}
-                    </td>
-                  </tr>
-                `;
-
-              }).join("")}
-            </tbody>
-          </table>
-
-        </div>
-      `;
-
-      document.body.appendChild(container);
-
-      const canvas =
-        await html2canvas(container,{
-          scale:2,
-          useCORS:true,
-          backgroundColor:"#ffffff"
-        });
-
-      document.body.removeChild(container);
-
-      const imgData =
-        canvas.toDataURL("image/png");
-
-      const pdf =
-        new jsPDF({
-          orientation:"portrait",
-          unit:"mm",
-          format:"a4"
-        });
-
-      const pageWidth =
-        pdf.internal.pageSize.getWidth();
-
-      const pageHeight =
-        pdf.internal.pageSize.getHeight();
-
-      const margin = 10;
-      const imgWidth = pageWidth - margin * 2;
-      const imgHeight =
-        canvas.height * imgWidth / canvas.width;
-
-      let heightLeft = imgHeight;
-      let position = margin;
-
-      pdf.addImage(
-        imgData,
-        "PNG",
-        margin,
-        position,
-        imgWidth,
-        imgHeight
-      );
-
-      heightLeft -= pageHeight - margin * 2;
-
-      while(heightLeft > 0){
-
-        pdf.addPage();
-
-        position =
-          heightLeft - imgHeight + margin;
-
-        pdf.addImage(
-          imgData,
-          "PNG",
-          margin,
-          position,
-          imgWidth,
-          imgHeight
-        );
-
-        heightLeft -= pageHeight - margin * 2;
-
-      }
-
-      pdf.save("class-attendance.pdf");
-
-      showMessage("تم تصدير كشف الفصل PDF بنجاح","success");
-
-    }catch(error){
-
-      console.log(error);
-      showMessage("فشل تصدير كشف الفصل","error");
-
-    }
-
+      if(excel)await reportWorkbook(title+" • "+cl+" • "+date,header,data,[8,16,42,18,35],filename);
+      else await exportPagedPdf(data,date,cl,false,{header,title,filename,widths:[6,13,38,16,27]});
+    }catch(e){showMessage(e.message,"error");}
   }
 
   const absentCount =
@@ -1198,6 +1059,15 @@ function Attendance({ user }){
         }}
       >
 
+        <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:15}}>
+        <FormControl sx={{minWidth:170}}>الديانة<Select value={religion} disabled={!!currentLesson.religion&&currentLesson.religion!=="all"} onChange={e=>{resetRoster();setReligion(e.target.value);}}>
+        <MenuItem value="all">الكل</MenuItem><MenuItem value="مسلم">مسلم</MenuItem><MenuItem value="مسيحي">مسيحي</MenuItem></Select></FormControl>
+        {applicable.length>0&&<FormControl sx={{minWidth:215}}>المادة والمجموعة<Select displayEmpty value={lesson} onChange={e=>applyLesson(lessons,selectedClass,e.target.value)}>
+        <MenuItem value="">اختر الحصة</MenuItem>{applicable.map((r,i)=><MenuItem key={i} value={String(i)}>{[r.subject||"مادة غير محددة",r.lang,r.section,r.religion].filter(x=>x&&x!=="all").join(" • ")}</MenuItem>)}</Select></FormControl>}
+        <FormControl sx={{minWidth:210}}>المعلم البديل<Select disabled={!teacher} value={replacement} onChange={e=>replaceBy(e.target.value)} displayEmpty>
+        <MenuItem value="">المعلم الأصلي</MenuItem>{teachers.filter(x=>x!==teacher).map(x=><MenuItem key={x} value={x}>{x}</MenuItem>)}</Select></FormControl>
+        </div>
+        {hint&&<div style={{padding:12,color:"#075985",background:"#eff6ff",marginBottom:16}}>{hint}</div>}
         <Grid container spacing={2}>
 
           <Grid item xs={12} md={2}>
@@ -1205,12 +1075,12 @@ function Attendance({ user }){
               <FormControl fullWidth>
                 <Select
                   value={selectedClass}
-                  onChange={(e)=>setSelectedClass(e.target.value)}
+                  disabled={matching} onChange={(e)=>{applyLesson(lessons,e.target.value);}}
                   displayEmpty
                 >
                   <MenuItem value="">اختر الفصل</MenuItem>
 
-                  {classes.map((c,index)=>(
+                  {(matches.length?matches:classes).map((c,index)=>(
                     <MenuItem key={index} value={c}>
                       {c}
                     </MenuItem>
@@ -1225,7 +1095,7 @@ function Attendance({ user }){
               <FormControl fullWidth>
                 <Select
                   value={lang}
-                  onChange={(e)=>setLang(e.target.value)}
+                  disabled={!!currentLesson.lang&&currentLesson.lang!=="all"} onChange={(e)=>{resetRoster();setLang(e.target.value);}}
                 >
                   <MenuItem value="all">الكل</MenuItem>
                   <MenuItem value="French">French</MenuItem>
@@ -1240,7 +1110,7 @@ function Attendance({ user }){
               <FormControl fullWidth>
                 <Select
                   value={section}
-                  onChange={(e)=>setSection(e.target.value)}
+                  disabled={!!currentLesson.section&&currentLesson.section!=="all"} onChange={(e)=>{resetRoster();setSection(e.target.value);}}
                 >
                   <MenuItem value="all">الكل</MenuItem>
                   <MenuItem value="Math">Math</MenuItem>
@@ -1254,8 +1124,8 @@ function Attendance({ user }){
             <LabelBox title="المعلم">
               <FormControl fullWidth>
                 <Select
-                  value={teacher}
-                  onChange={(e)=>setTeacher(e.target.value)}
+                  value={teacher} displayEmpty
+                  onChange={(e)=>{replaceBy("");resetRoster();setTeacher(e.target.value);}}
                 >
                   <MenuItem value="">اختر المعلم</MenuItem>
 
@@ -1430,10 +1300,10 @@ function Attendance({ user }){
           padding:"12px 24px",
           marginRight:"0px"
         }}
-        onClick={printClassPDF}
+        onClick={()=>attendanceExport(false,false)}
       >
         طباعة كشف الفصل PDF
-      </Button>
+      </Button><Button onClick={()=>attendanceExport(false,true)}>كشف الفصل Excel</Button>
 
              <Button variant="contained" color="secondary" size="large"
          style={{borderRadius:"12px",fontWeight:"bold",padding:"12px 24px"}}
@@ -1546,7 +1416,7 @@ function Attendance({ user }){
          </DialogContent>
          <DialogActions>
            <Button disabled={allAbsentLoading} onClick={openAllAbsent}>تحديث البيانات</Button>
-           <Button disabled={allAbsentLoading || !filteredAllAbsent.length} variant="contained" color="info" onClick={printAllAbsentPDF}>طباعة / حفظ PDF</Button>
+           <Button disabled={allAbsentLoading || !filteredAllAbsent.length} variant="contained" color="info" onClick={printAllAbsentPDF}>طباعة</Button><Button onClick={()=>attendanceExport(true,false)}>PDF</Button><Button onClick={()=>attendanceExport(true,true)}>Excel</Button>
            <Button onClick={()=>setAllAbsentOpen(false)}>إغلاق</Button>
          </DialogActions>
        </Dialog>

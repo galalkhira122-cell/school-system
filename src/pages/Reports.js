@@ -1,3 +1,4 @@
+import TermReport from "./TermReport";
 import React,{ useEffect, useState } from "react";
 
 import {
@@ -18,17 +19,13 @@ import {
 } from "@mui/material";
 
 import { DataGrid } from "@mui/x-data-grid";
-import * as XLSX from "xlsx";
-
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
-
+import {reportWorkbook} from "./reportWorkbook";
 import { callAPI } from "../api";
-import { SCHOOL_CONFIG } from "../schoolConfig";
+
 
 // School logo and official header are controlled centrally by schoolConfig.js / .env
 
-import {exportMonthlyPdf} from "./historicalPdf";
+import {exportMonthlyPdf,exportPagedPdf} from "./historicalPdf";
 import HistoricalReports, {whatsappReport} from "./HistoricalReports";
 
 function Reports({user}){
@@ -236,133 +233,24 @@ function Reports({user}){
 
     }
 
-    const worksheet =
-      XLSX.utils.json_to_sheet(exportData);
-
-    worksheet["!cols"] =
-      reportType === "daily"
-        ? [
-            { wch:12 },
-            { wch:35 },
-            { wch:12 },
-            { wch:12 },
-            { wch:15 }
-          ]
-        : [
-            { wch:12 },
-            { wch:35 },
-            { wch:12 },
-            { wch:14 },
-            { wch:14 },
-            { wch:70 }
-          ];
-
-    const workbook =
-      XLSX.utils.book_new();
-
-    XLSX.utils.book_append_sheet(
-      workbook,
-      worksheet,
-      reportType === "daily"
-        ? "تقرير يومي"
-        : "تقرير شهري"
-    );
-
-    XLSX.writeFile(
-      workbook,
-      reportType === "daily"
-        ? "daily-report.xlsx"
-        : "monthly-report.xlsx"
-    );
-
-    showMessage("تم تصدير ملف Excel بنجاح","success");
-
+    const daily=reportType==="daily";
+    return reportWorkbook((daily?"تقرير الغياب اليومي "+date:"تقرير الغياب الشهري "+month)+" • "+(selectedClass==="all"?"كل الفصول":selectedClass),Object.keys(exportData[0]),exportData.map(r=>Object.values(r)),daily?[16,42,14,15,22]:[14,35,12,16,14,65],daily?"daily-report":"monthly-report");
   }
 
   async function exportPDF(){
-    if(rows.length === 0 && reportType !== "daily"){
-      showMessage("لا توجد بيانات للتصدير","warning");
-      return;
-    }
-    if(reportType === "monthly"){ 
-      try{await exportMonthlyPdf(rows,(months.find(m=>m.value===month)||{}).label||month,selectedClass==="all"?"كل الفصول":selectedClass);showMessage("تم تصدير PDF بنجاح");}catch(e){showMessage(e.message||"تعذر تصدير PDF","error");}return;
-    }
-    let container;
+    const cls=selectedClass==="all"?"كل الفصول":selectedClass;
     try{
-      container = document.createElement("div");
-      Object.assign(container.style, {
-        position:"fixed", left:"-20000px", top:"0", width:"1400px", padding:"28px",
-        background:"#fff", direction:"rtl", fontFamily:"Cairo, sans-serif", fontSize:"18px", color:"#111827",
-        boxSizing:"border-box"
-      });
-      const title = reportType === "daily" ? "تقرير الغياب اليومي" : "تقرير الغياب الشهري";
-      const classText = selectedClass === "all" ? "كل الفصول" : selectedClass;
-      const periodText = reportType === "daily" ? `التاريخ: ${date}` : `الشهر: ${(months.find(m=>m.value===month)||{}).label || month}`;
-      let tableHtml = "";
-      if(reportType === "daily"){
-        const summaryRows = await callAPI("getDailyReport",{
-          date:convertDateToSheetFormat(date), className:selectedClass, summary:true
-        });
-        const ordered = (Array.isArray(summaryRows) ? summaryRows : []).map(r=>({
-          className:r.className, registered:Number(r.classRegistered||0),
-          present:Number(r.classPresent||0), absent:Number(r.classAbsent||0), names:r.absentNames||""
-        })).sort((a,b)=>String(a.className).localeCompare(String(b.className),"en",{numeric:true}));
-        if(!ordered.length) throw new Error("لا توجد بيانات جلسات لهذا التاريخ");
-        tableHtml = `<table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:18px;font-family:Cairo,sans-serif;direction:rtl">
-          <thead><tr>${["م","الفصل","مقيد","حاضر","غائب","أسماء الغائبين"].map((h,i)=>`<th style="border:1px solid #222;padding:10px;background:#e9edf2;text-align:center;width:${[5,12,10,10,10,53][i]}%">${h}</th>`).join("")}</tr></thead>
-          <tbody>${ordered.map((r,i)=>`<tr>${[i+1,r.className,r.registered,r.present,r.absent,r.names||"لا يوجد"].map((v,j)=>`<td style="border:1px solid #222;padding:10px;text-align:${j===5?'right':'center'};vertical-align:middle;overflow-wrap:anywhere">${v}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      if(reportType==="monthly"){
+        if(!rows.length)throw Error("لا توجد بيانات للتصدير");
+        await exportMonthlyPdf(rows,(months.find(m=>m.value===month)||{}).label||month,cls);
       }else{
-        const headers = ["رقم الجلوس","اسم الطالبة","الفصل","عدد أيام الغياب (غ)","عدد أيام مرضي","تواريخ وحالات الغياب"];
-        tableHtml = `<table style="width:100%;border-collapse:collapse;font-size:18px;font-family:Cairo,sans-serif;direction:rtl"><thead><tr>${headers.map(h=>`<th style="border:1px solid #333;padding:8px;background:#e5e7eb;text-align:center">${h}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${[r.seat||"",r.name||"",r.className||"",r.totalAbsence||0,r.totalSick||0,r.statusDetails||r.dates||""].map(v=>`<td style="border:1px solid #333;padding:8px;text-align:center;vertical-align:middle">${v}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+        const summary=await callAPI("getDailyReport",{date:convertDateToSheetFormat(date),className:selectedClass,summary:true});
+        if(!Array.isArray(summary)||!summary.length)throw Error("لا توجد سشنات لهذا التاريخ");
+        const matrix=summary.sort((a,b)=>a.className.localeCompare(b.className,"en",{numeric:true})).map((r,i)=>[i+1,r.className,r.classRegistered,r.classPresent,r.classAbsent,r.absentNames||"لا يوجد"]);
+        await exportPagedPdf(matrix,date,cls,false,{title:"تقرير الغياب اليومي",header:["م","الفصل","مقيد","حاضر","غائب","أسماء الغائبين"],widths:[5,12,10,10,10,53],filename:"daily-report"});
       }
-      const logoMarkup = SCHOOL_CONFIG.logoUrl
-        ? `<img src="${SCHOOL_CONFIG.logoUrl}" alt="شعار المدرسة" crossorigin="anonymous" style="display:block;width:125px;height:125px;object-fit:contain;margin:auto" />`
-        : `<div style="width:125px;height:125px;margin:auto;display:flex;align-items:center;justify-content:center;text-align:center;border:2px dashed #94a3b8;color:#64748b;font-size:13px">ضع رابط<br/>شعار المدرسة</div>`;
-      const officialHeader = reportType === "daily" ? `
-        <div style="display:grid;direction:ltr;grid-template-columns:minmax(0,1fr) 150px minmax(0,1fr);gap:18px;align-items:center;border-bottom:3px solid #555;padding-bottom:18px;margin-bottom:18px;width:100%;box-sizing:border-box">
-          <div dir="ltr" style="text-align:left;font-size:18px;font-family:Cairo,sans-serif;line-height:1.8;font-weight:bold;unicode-bidi:embed">
-            <div>${SCHOOL_CONFIG.ministryEn}</div><div>${SCHOOL_CONFIG.centralUnitEn}</div><div>${SCHOOL_CONFIG.nameEn}</div>
-          </div>
-          <div style="text-align:center">${logoMarkup}</div>
-          <div dir="rtl" style="text-align:right;font-size:18px;font-family:Cairo,sans-serif;line-height:1.8;font-weight:bold;unicode-bidi:embed">
-            <div>${SCHOOL_CONFIG.ministryAr}</div><div>${SCHOOL_CONFIG.centralUnitAr}</div><div>${SCHOOL_CONFIG.nameAr}</div>
-          </div>
-        </div>` : "";
-      container.innerHTML = `${officialHeader}<div style="direction:rtl;text-align:center"><h2 style="margin:8px 0 14px;font-size:24px;font-family:Cairo,sans-serif">${title}</h2><div style="display:flex;justify-content:space-between;font-size:18px;font-family:Cairo,sans-serif;font-weight:bold;margin-bottom:18px"><span>الفصل: ${classText}</span><span>${periodText}</span></div></div>${tableHtml}<div style="margin-top:48px;text-align:left;direction:rtl;font-size:18px;font-family:Cairo,sans-serif;font-weight:bold">مدير المدرسة<div style="height:90px"></div></div>`;
-      // Load Cairo before rendering the report to PDF.
-      let cairoLink = document.getElementById("school-report-cairo-font");
-      if(!cairoLink){
-        cairoLink = document.createElement("link");
-        cairoLink.id = "school-report-cairo-font";
-        cairoLink.rel = "stylesheet";
-        cairoLink.href = "https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap";
-        document.head.appendChild(cairoLink);
-      }
-      document.body.appendChild(container);
-      if(document.fonts && document.fonts.ready){ await document.fonts.ready; }
-      const canvas = await html2canvas(container,{scale:2,backgroundColor:"#ffffff",useCORS:true});
-      const imgData = canvas.toDataURL("image/png");
-      const pdf = new jsPDF({orientation:"portrait",unit:"mm",format:"a4"});
-      const pageWidth=pdf.internal.pageSize.getWidth(), pageHeight=pdf.internal.pageSize.getHeight(), margin=8;
-      const imgWidth=pageWidth-margin*2, imgHeight=canvas.height*imgWidth/canvas.width;
-      // Keep the complete daily summary table and header together on the first page where possible.
-      let remaining=imgHeight, y=margin;
-      pdf.addImage(imgData,"PNG",margin,y,imgWidth,imgHeight);
-      remaining -= pageHeight-margin*2;
-      while(remaining>0){
-        pdf.addPage();
-        y=margin- (imgHeight-remaining);
-        pdf.addImage(imgData,"PNG",margin,y,imgWidth,imgHeight);
-        remaining -= pageHeight-margin*2;
-      }
-      pdf.save(reportType === "daily" ? "daily-report.pdf" : "monthly-report.pdf");
       showMessage("تم تصدير PDF بنجاح","success");
-    }catch(error){
-      console.log(error);
-      showMessage("فشل تصدير PDF","error");
-    }finally{
-      if(container && container.parentNode) container.parentNode.removeChild(container);
-    }
+    }catch(e){showMessage(e.message,"error");}
   }
 
   const totalAbsence =
@@ -399,6 +287,7 @@ function Reports({user}){
         marginTop:"20px"
       }}
     >
+      <TermReport />
 
       <Typography
         variant="h4"
