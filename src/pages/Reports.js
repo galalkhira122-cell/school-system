@@ -287,7 +287,7 @@ function Reports({user}){
         marginTop:"20px"
       }}
     >
-      <TermReport />
+      <TermReport classes={classes} />
 
       <Typography
         variant="h4"

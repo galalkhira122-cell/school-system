@@ -1,95 +1,138 @@
 import React,{useState,useRef,useEffect} from "react";
-import {Paper,Button,TextField,MenuItem,Stack,Typography,Alert} from "@mui/material";
+import {Paper,Button,TextField,MenuItem,Stack,Typography,Alert,Checkbox} from "@mui/material";
 import {reportWorkbook} from "./reportWorkbook";
 import {exportPagedPdf} from "./historicalPdf";
 import {callAPI} from "../api";
 import {SCHOOL_CONFIG} from "../schoolConfig";
 
-export default function TermReport(){
- const [subjects,setSubjects]=useState([]),[subject,S]=useState("");
- const [from,F]=useState(""),[to,T]=useState(""),[cl,C]=useState("");
- const [source,setSource]=useState("summary"),summary=source==="summary";
- const [policy,configure]=useState({});
- const [rows,R]=useState(null),[busy,B]=useState(false),[error,E]=useState("");
- const cache=useRef(null),started=useRef(false);
- const period=from+"/"+to;
- const collator=useRef(new Intl.Collator("en",{numeric:true}));
- function show(list){
-   R(null);C("");E("");
-   if(!list?.length){E("لا يوجد طلاب مطابقون لفصول ومجموعات هذه المادة");return;}
-   R([...list].sort((a,b)=>collator.current.compare(a.cl,b.cl)||collator.current.compare(a.seat,b.seat)));
+const compare=new Intl.Collator("en",{numeric:true}).compare;
+const classKey=v=>String(v).replace(/\s/g,"").toUpperCase().replace(/^([123][A-D])-.*$/,"$1");
+function Choices({label,options,value,change,busy}){
+ const all=value.length===options.length&&options.length>0;
+ return <TextField select label={label} disabled={busy||!options.length} value={value}
+  sx={{minWidth:195,maxWidth:330}} slotProps={{inputLabel:{shrink:true},select:{
+   multiple:true,displayEmpty:true,MenuProps:{slotProps:{paper:{sx:{maxHeight:370,direction:"rtl"}}}},
+   renderValue:v=>!v.length?"اختر "+label:all?"كل "+label:v.join("، ")
+  }}} onChange={e=>{
+    const next=e.target.value;
+    change(next.includes("__all__")?(all?[]:options):options.filter(x=>next.includes(x)));
+  }}>
+  <MenuItem value="__all__" divider><Checkbox checked={all} indeterminate={!all&&value.length>0}/>{all?"إلغاء تحديد الكل":"تحديد الكل"}</MenuItem>
+  {options.map(o=><MenuItem key={o} value={o}><Checkbox checked={value.includes(o)}/>{o}</MenuItem>)}
+ </TextField>;
+}
+
+export default function TermReport({classes=[]}){
+ const [subjects,setSubjects]=useState([]),[chosen,S]=useState([]),[selected,C]=useState(null);
+ const [from,F]=useState(""),[to,T]=useState(""),[source,setSource]=useState("summary");
+ const [reports,R]=useState(null),[busy,B]=useState(false),[error,E]=useState("");
+ const [policy,configure]=useState({}),started=useRef(false);
+ const summary=source==="summary",kind=summary?"حصر الغياب":"السشنات الفعلية";
+ const options=[...new Set([...classes.map(classKey),...Object.values(reports||{}).flat().map(r=>r.cl)])].filter(Boolean).sort(compare);
+ const picked=selected===null?options:selected.filter(x=>options.includes(x));
+ function clear(){R(null);E("");}
+ async function request(args){
+   const res=await callAPI("termV6",args);
+   if(!res?.success)throw Error(res?.error||"تعذر تحميل التقرير");
+   return res;
  }
- function selectSubject(value){
-   S(value);C("");R(null);E("");
-   if(summary&&cache.current?.period===period)show(cache.current.reports[value]);
- }
- async function fetchData(list,force=false){
-   if(!list&&summary&&!force&&cache.current?.period===period){show(cache.current.reports[subject]);return;}
-   B(true);E("");R(null);C("");
+ async function loadList(refresh=false){
+   clear();B(true);
    try{
-     const res=await callAPI("termV6",list?{refresh:force}:{subject,from,to,source,allSubjects:summary});
-     if(!res.success)throw Error(res.error||"تعذر تحميل البيانات");
-     if(list){
-       cache.current=null;setSubjects(res.subjects);S(res.subjects.includes(subject)?subject:res.subjects[0]);
-     }else{
-       if(summary&&!res.reports)throw Error("حدّث نشر خادم الاختبار إلى V6.4 لاستخدام حصر الغياب");
-       const sample=summary?Object.values(res.reports||{}).find(a=>a.length)?.[0]:res.rows?.[0];
-       if(sample&&sample.participation!==3.5)throw Error("حدّث نشر خادم الاختبار إلى V6.5 لتفعيل الدرجات الجديدة");
-       const loadedAt=new Date().toLocaleTimeString("ar-EG",{hour12:true,timeZone:"Africa/Cairo"});
-       configure({method:res.method,penalty:res.penalty,loadedAt});
-       if(summary){cache.current={period,reports:res.reports};setSubjects(res.subjects);show(res.reports[subject]);}
-       else show(res.rows);
-     }
-   }catch(e){cache.current=null;E(e.message);}finally{B(false);}
+     const {subjects:list}=await request({refresh});
+     if(!list?.length)throw Error("لم يتم العثور على مواد في الجدول");
+     setSubjects(list);
+     const keep=chosen.filter(x=>list.includes(x));S(keep.length?keep:[list[0]]);
+   }catch(e){E(e.message);}finally{B(false);}
  }
- useEffect(()=>{
-   if(started.current)return;
-   started.current=true;
-   fetchData(true);
-   // Only load the subject list when entering Reports.
- },[]);
- const title="حضور "+subject+" • "+(summary?"حصر الغياب":"السشنات الفعلية")+" | "+from+" إلى "+to;
+ useEffect(()=>{if(!started.current){started.current=true;loadList();}},[]);
+ async function load(){
+   clear();B(true);
+   try{
+     let res,items;
+     if(summary){
+       res=await request({from,to,source,subject:chosen[0],allSubjects:true});
+       items=res.reports;
+       if(!items||chosen.some(s=>!Array.isArray(items[s])))throw Error("حدّث المواد ثم أعد عرض التقرير");
+     }else{
+       items=Object.create(null);
+       for(const subject of chosen){
+         res=await request({from,to,source,subject});
+         if(!Array.isArray(res.rows))throw Error("تعذر تحميل "+subject);
+         items[subject]=res.rows;
+       }
+     }
+     const sample=Object.values(items).find(v=>v.length)?.[0];
+     if(sample&&sample.participation!==3.5)throw Error("راجع إصدار خادم المدرسة لتفعيل درجات المشاركة");
+     configure({method:res.method,penalty:res.penalty,loadedAt:new Date().toLocaleTimeString("ar-EG",{hour12:true,timeZone:"Africa/Cairo"})});
+     R(items);
+   }catch(e){E(e.message);}finally{B(false);}
+ }
  const header=summary?["رقم الجلوس","اسم الطالب","الفصل","معلم المادة","السشنات المحتسبة","أيام غياب المادة","سشنات الغياب","Attendance / 1.5","Participation / 3.5","تواريخ الغياب"]:
  ["رقم الجلوس","اسم الطالب","الفصل","معلم المادة","البديل","السشنات المسجلة","غياب المادة","Attendance / 1.5","Participation / 3.5"];
- const visible=(rows||[]).filter(r=>!cl||cl===r.cl);
- const data=visible.map(r=>summary?[r.seat,r.name,r.cl,r.teacher,r.total,r.absentDays,r.absent,r.attendance??"—",r.participation,r.absenceDates.join("، ")||"—"]:[r.seat,r.name,r.cl,r.teacher,r.substitute||"—",r.total,r.absent,r.attendance??"—",r.participation]);
  const note=(policy.method==="deduct"?"خصم "+policy.penalty+" لكل سشن غياب من 1.5 بحد أدنى صفر.":"Attendance = 1.5 × نسبة الحضور المسجل.")+" المشاركة Participation ثابتة 3.5 لجميع الطلاب. يُستبعد المرضي وغير المسجل. الشرطة تعني عدم توفر تسجيل. يُطبّق الجدول الحالي على كامل الفترة.";
- const filename=("حضور "+subject+" "+source+" "+from+" - "+to+" "+cl).replace(/[\\/:*?"<>|]/g,"-");
- function excel(){return reportWorkbook(title+" • "+(cl||"كل الفصول"),header,data,summary?[11,26,9,24,13,12,12,16,18,30]:[12,28,9,28,20,13,12,16,18],filename);}
- async function pdf(){
-   B(true);try{await exportPagedPdf(data,from+" — "+to,cl||"كل الفصول",false,{title:"تقرير حضور "+subject+(summary?" • حصر الغياب":" • السشنات الفعلية"),header,widths:summary?[6,15,5,13,8,7,7,10,12,17]:[7,19,6,16,13,9,8,10,12],filename});}
-   catch(e){E(e.message);}finally{B(false);}
+ function cells(r){return summary?[r.seat,r.name,r.cl,r.teacher||"غير محدد",r.total,r.absentDays,r.absent,r.attendance??"—",r.participation,r.absenceDates.join("، ")||"—"]:[r.seat,r.name,r.cl,r.teacher||"غير محدد",r.substitute||"—",r.total,r.absent,r.attendance??"—",r.participation];}
+ const groups=[],missing=[];
+ if(reports)for(const subject of chosen){
+   const list=reports[subject]||[];
+   for(const cl of picked){
+     const students=list.filter(r=>r.cl===cl).sort((a,b)=>compare(a.seat,b.seat));
+     if(!students.length){missing.push(subject+" / "+cl);continue;}
+     const teachers=[...new Set(students.flatMap(r=>String(r.teacher||"").split("،")).map(n=>n.trim().replace(/\s+/g," ")).filter(n=>n&&n!=="—"&&n!=="-"))];
+     const teacherLine=(teachers.length>1?"معلمو المادة":"معلم المادة")+" — "+(teachers.join("، ")||"غير محدد في الجدول");
+     const title="المادة — "+subject+" • "+kind;
+     groups.push({subject,cl,title,teacherLine,students,name:cl+" - "+subject,rows:students.map(cells)});
+   }
+ }
+ const visible=groups.flatMap(g=>g.students);
+ const period=from+" — "+to;
+ const filename=("حضور "+(chosen.length===1?chosen[0]:"مواد متعددة")+" "+(picked.length===1?picked[0]:picked.length+" فصول")+" "+period+" "+kind).replace(/[\\/:*?"<>|]/g,"-");
+ async function download(pdf){
+   B(true);E("");
+   try{
+     if(pdf)await exportPagedPdf([],period,"",false,{title:"حضور المواد",header,widths:summary?[6,15,5,13,8,7,7,10,12,17]:[7,19,6,16,13,9,8,10,12],filename,groups});
+     else await reportWorkbook(filename,header,[],summary?[11,26,9,24,13,12,12,16,18,30]:[12,28,9,28,20,13,12,16,18],filename,
+       groups.map(g=>({...g,title:g.title+" • الفصل "+g.cl+" • "+period})));
+   }catch(e){E(e.message);}finally{B(false);}
+ }
+ function printReport(){
+   const w=window.open("","_blank");
+   if(!w){E("اسمح بفتح نافذة الطباعة");return;}
+   w.document.title=filename;
+   w.document.body.appendChild(document.getElementById("term-report").cloneNode(true));w.focus();w.print();
  }
  return <Paper dir="rtl" sx={{p:3,mb:3}}>
  <Typography variant="h5" gutterBottom>حضور المادة ودرجة الترم</Typography>
- <Stack direction="row" useFlexGap flexWrap="wrap" gap={2} alignItems="center">
- <TextField select label="مصدر التقرير" value={source} sx={{minWidth:185}} disabled={busy} onChange={e=>{setSource(e.target.value);cache.current=null;R(null);C("");E("");}}>
+ <Stack direction="row" useFlexGap sx={{flexWrap:"wrap",gap:2,alignItems:"center",my:2}}>
+ <TextField select label="مصدر التقرير" value={source} sx={{minWidth:185}} disabled={busy} onChange={e=>{setSource(e.target.value);clear();}}>
  <MenuItem value="summary">حصر الغياب</MenuItem><MenuItem value="sessions">السشنات الفعلية</MenuItem></TextField>
- <Button variant="outlined" disabled={busy} onClick={()=>fetchData(true,true)}>{subjects.length?"تحديث المواد":"تحميل المواد من الجدول"}</Button>
- {subjects.length>0&&<TextField select label="المادة" value={subject} sx={{minWidth:190}} disabled={busy} onChange={e=>selectSubject(e.target.value)}>{subjects.map(x=><MenuItem key={x} value={x}>{x}</MenuItem>)}</TextField>}
- {[[from,F,"بداية الترم"],[to,T,"نهاية الترم"]].map(([v,set,label])=><TextField key={label} type="month" label={label} slotProps={{inputLabel:{shrink:true}}} value={v} disabled={busy} onChange={e=>{set(e.target.value);R(null);C("");E("");cache.current=null;}}/>)}
- <Button variant="contained" disabled={!subject||!from||!to||from>to||busy} onClick={()=>fetchData(false,true)}>{busy?"جارٍ التحميل…":rows?"تحديث التقرير":"عرض التقرير"}</Button>
+ <Choices label="المواد" options={subjects} value={chosen} busy={busy} change={v=>{S(v);E("");if(!summary)R(null);}}/>
+ <Choices label="الفصول" options={options} value={picked} busy={busy} change={v=>C(v.length===options.length?null:v)}/>
+ {[[from,F,"بداية الترم"],[to,T,"نهاية الترم"]].map(([v,set,label])=><TextField key={label} type="month" label={label} slotProps={{inputLabel:{shrink:true}}} value={v} disabled={busy} onChange={e=>{set(e.target.value);clear();}}/>)}
+ <Button variant="contained" disabled={!chosen.length||(!picked.length&&selected!==null)||!from||!to||from>to||busy} onClick={load}>{busy?"جارٍ التجهيز…":reports?"تحديث التقرير":"عرض التقرير"}</Button>
+ <Button disabled={busy} onClick={()=>loadList(true)}>تحديث المواد</Button>
  </Stack>
- {summary&&<Typography sx={{my:1}} color="text.secondary">يُحتسب غياب المادة عند وجود «غ» في الحصر وتطابق تاريخ اليوم مع جدول الفصل. تُحسب كل سشن للمادة مرة واحدة.</Typography>}
+ <Typography color="text.secondary">اختر مادة أو أكثر وفصلًا أو أكثر. {summary?"يُحتسب الغياب عند وجود «غ» في الحصر وتطابق التاريخ مع جدول الفصل.":"يُحتسب الغياب من تسجيلات السشنات الفعلية."}</Typography>
  {error&&<Alert severity="warning">{error}</Alert>}
  {from>to&&to&&<Alert severity="warning">راجع ترتيب شهور الترم</Alert>}
- {rows&&<>
- <Typography sx={{mt:2}}>آخر تحميل {policy.loadedAt} • عدد الطلاب {visible.length} • طلاب دون غياب ولهم تسجيل {visible.filter(r=>r.total>0&&!r.absent&&!r.conflicts?.length).length} • دون تسجيل {visible.filter(r=>!r.total&&!r.conflicts?.length).length}</Typography>
- {visible.some(r=>r.conflicts?.length>0)&&<Alert severity="warning">توجد تواريخ متعارضة. راجع الصفوف المميزة بكلمة مراجعة قبل اعتماد الدرجات.</Alert>}
- <Stack direction="row" gap={2} my={2}>
- <TextField select label="الفصل" value={cl} sx={{minWidth:145}} onChange={e=>C(e.target.value)} slotProps={{select:{displayEmpty:true},inputLabel:{shrink:true}}}><MenuItem value="">كل الفصول</MenuItem>{[...new Set(rows.map(r=>r.cl))].map(x=><MenuItem key={x} value={x}>{x}</MenuItem>)}</TextField>
- <Button onClick={excel}>Excel</Button><Button disabled={busy||!data.length} onClick={pdf}>حفظ PDF</Button><Button onClick={()=>{
-   const w=window.open("","_blank");
-   if(!w){E("اسمح بفتح نافذة الطباعة");return;}
-   w.document.title=title;
-   w.document.body.appendChild(document.getElementById("term-report").cloneNode(true));
-   w.focus();w.print();
- }}>طباعة</Button></Stack>
+ {reports&&<>
+ {missing.length>0&&<details><summary>لا توجد سجلات مطابقة لعدد {missing.length} من اختيارات المادة والفصل. اضغط للتفاصيل.</summary>{missing.join("، ")}</details>}
+ {!groups.length?<Alert severity="info">لا توجد نتائج للاختيارات الحالية. راجع الفصول والمواد المحددة.</Alert>:<>
+ <Typography sx={{mt:2}}>آخر تحميل {policy.loadedAt} • عدد الكشوف {groups.length} • عدد سجلات الطلاب {visible.length} • دون غياب ولهم تسجيل {visible.filter(r=>r.total>0&&!r.absent&&!r.conflicts?.length).length} • دون تسجيل {visible.filter(r=>!r.total&&!r.conflicts?.length).length}</Typography>
+ {visible.some(r=>r.conflicts?.length>0)&&<Alert severity="warning">راجع الصفوف التي بها تواريخ متعارضة قبل اعتماد الدرجات.</Alert>}
+ <Stack direction="row" useFlexGap sx={{gap:2,my:2,flexWrap:"wrap"}}>
+ <Button variant="contained" color="success" disabled={busy} onClick={()=>download(false)}>Excel</Button>
+ <Button variant="outlined" disabled={busy} onClick={()=>download(true)}>حفظ PDF</Button>
+ <Button disabled={busy} onClick={printReport}>طباعة</Button></Stack>
  <div style={{overflowX:"auto"}}><div id="term-report" dir="rtl" style={{fontFamily:"Tahoma, sans-serif"}}>
- <style>{'#term-report td,#term-report th{border:1px solid #aac1cc;padding:7px;text-align:center}#term-report th{background:#e1f1fa;color:#123951}#term-report tr{break-inside:avoid}'}</style>
- <h3>{SCHOOL_CONFIG.nameAr}</h3><h3>{title}</h3><p>{note}</p>
- <table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr>{header.map(x=><th key={x}>{x}</th>)}</tr></thead>
- <tbody>{data.map((r,i)=><tr key={i}>{r.map((x,j)=><td key={j}>{(j===7||j===8)&&typeof x==="number"?x.toFixed(2):x}</td>)}</tr>)}</tbody></table>
- </div></div></>}
+ <style>{'#term-report td,#term-report th{border:1px solid #aac1cc;padding:7px;text-align:center}#term-report th{background:#e1f1fa;color:#123951}#term-report tr{break-inside:avoid} @media print{#term-report section+section{break-before:page} #term-report thead{display:table-header-group}}'}</style>
+ {groups.map(g=><section key={JSON.stringify([g.cl,g.subject])}>
+ <h3>{SCHOOL_CONFIG.nameAr}</h3><p>{note}</p>
+ <table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr><th colSpan={header.length} style={{background:"#124c68",color:"white",fontSize:17,padding:12}}>
+ <div>{g.title} • الفصل <bdi>{g.cl}</bdi> • {period} • عدد الطلاب {g.rows.length}</div>
+ <div style={{marginTop:6,fontSize:18}}>{g.teacherLine}</div></th></tr><tr>{header.map(x=><th key={x}>{x}</th>)}</tr></thead>
+ <tbody>{g.rows.map((r,i)=><tr key={i}>{r.map((x,j)=><td key={j}>{(j===7||j===8)&&typeof x==="number"?x.toFixed(2):x}</td>)}</tr>)}</tbody></table>
+ </section>)}
+ </div></div></>}</>}
  </Paper>;
 }
