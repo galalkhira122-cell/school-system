@@ -25,6 +25,7 @@ function Choices({label,options,value,change,busy}){
 export default function TermReport({classes=[]}){
  const [subjects,setSubjects]=useState([]),[chosen,S]=useState([]),[selected,C]=useState(null);
  const [from,F]=useState(""),[to,T]=useState(""),[source,setSource]=useState("summary");
+ const [filter,setFilter]=useState("all");
  const [reports,R]=useState(null),[busy,B]=useState(false),[error,E]=useState("");
  const [policy,configure]=useState({}),started=useRef(false);
  const summary=source==="summary",kind=summary?"حصر الغياب":"السشنات الفعلية";
@@ -51,7 +52,7 @@ export default function TermReport({classes=[]}){
    try{
      let res,items;
      if(summary){
-       res=await request({from,to,source,subject:chosen[0],allSubjects:true});
+       res=await request({from,to,source,subject:chosen[0],allSubjects:true,compareArchive:true});
        items=res.reports;
        if(!items||chosen.some(s=>!Array.isArray(items[s])))throw Error("حدّث المواد ثم أعد عرض التقرير");
      }else{
@@ -64,23 +65,28 @@ export default function TermReport({classes=[]}){
      }
      const sample=Object.values(items).find(v=>v.length)?.[0];
      if(sample&&sample.participation!==3.5)throw Error("راجع إصدار خادم المدرسة لتفعيل درجات المشاركة");
-     configure({method:res.method,penalty:res.penalty,loadedAt:new Date().toLocaleTimeString("ar-EG",{hour12:true,timeZone:"Africa/Cairo"})});
+     configure({minimum:res.minimum,compared:!!res.compared,method:res.method,penalty:res.penalty,loadedAt:new Date().toLocaleTimeString("ar-EG",{hour12:true,timeZone:"Africa/Cairo"})});
      R(items);
    }catch(e){E(e.message);}finally{B(false);}
  }
- const header=summary?["رقم الجلوس","اسم الطالب","الفصل","معلم المادة","السشنات المحتسبة","أيام غياب المادة","سشنات الغياب","Attendance / 1.5","Participation / 3.5","تواريخ الغياب"]:
+ const header=summary?["رقم الجلوس","اسم الطالب","الفصل","معلم المادة","السشنات المحتسبة","أيام غياب الحصر","سشنات حسب الحصر","Attendance / 1.5","Participation / 3.5","تواريخ غياب الحصر",...(policy.compared?["غياب السشنات الفعلي"]:[])]:
  ["رقم الجلوس","اسم الطالب","الفصل","معلم المادة","البديل","السشنات المسجلة","غياب المادة","Attendance / 1.5","Participation / 3.5"];
  const note=(policy.method==="deduct"?"خصم "+policy.penalty+" لكل سشن غياب من 1.5 بحد أدنى صفر.":"Attendance = 1.5 × نسبة الحضور المسجل.")+" المشاركة Participation ثابتة 3.5 لجميع الطلاب. يُستبعد المرضي وغير المسجل. الشرطة تعني عدم توفر تسجيل. يُطبّق الجدول الحالي على كامل الفترة.";
- function cells(r){return summary?[r.seat,r.name,r.cl,r.teacher||"غير محدد",r.total,r.absentDays,r.absent,r.attendance??"—",r.participation,r.absenceDates.join("، ")||"—"]:[r.seat,r.name,r.cl,r.teacher||"غير محدد",r.substitute||"—",r.total,r.absent,r.attendance??"—",r.participation];}
- const groups=[],missing=[];
+ function cells(r){return summary?[r.seat,r.name,r.cl,r.teacher||"غير محدد",r.total,r.absentDays,r.absent,r.attendance??"—",r.participation,r.absenceDates.join("، ")||"—",...(policy.compared?[r.actualAbsent??"—"]:[])]:[r.seat,r.name,r.cl,r.teacher||"غير محدد",r.substitute||"—",r.total,r.absent,r.attendance??"—",r.participation];}
+ const groups=[],missing=[],matched=[];
+ const hasAbsence=r=>r.absent>0||(summary&&policy.compared&&r.actualAbsent>0);
+ const uniqueCount=list=>new Set(list.map(r=>r.cl+"|"+r.seat)).size;
  if(reports)for(const subject of chosen){
    const list=reports[subject]||[];
    for(const cl of picked){
-     const students=list.filter(r=>r.cl===cl).sort((a,b)=>compare(a.seat,b.seat));
-     if(!students.length){missing.push(subject+" / "+cl);continue;}
+     const roster=list.filter(r=>r.cl===cl).sort((a,b)=>compare(a.seat,b.seat));
+     if(!roster.length){missing.push(subject+" / "+cl);continue;}
+     matched.push(...roster);
+     const students=filter==="all"?roster:roster.filter(hasAbsence);
+     if(!students.length)continue;
      const teachers=[...new Set(students.flatMap(r=>String(r.teacher||"").split("،")).map(n=>n.trim().replace(/\s+/g," ")).filter(n=>n&&n!=="—"&&n!=="-"))];
      const teacherLine=(teachers.length>1?"معلمو المادة":"معلم المادة")+" — "+(teachers.join("، ")||"غير محدد في الجدول");
-     const title="المادة — "+subject+" • "+kind;
+     const title="المادة — "+subject+" • "+kind+(filter==="all"?"":" • الغائبون فقط");
      groups.push({subject,cl,title,teacherLine,students,name:cl+" - "+subject,rows:students.map(cells)});
    }
  }
@@ -90,8 +96,8 @@ export default function TermReport({classes=[]}){
  async function download(pdf){
    B(true);E("");
    try{
-     if(pdf)await exportPagedPdf([],period,"",false,{title:"حضور المواد",header,widths:summary?[6,15,5,13,8,7,7,10,12,17]:[7,19,6,16,13,9,8,10,12],filename,groups});
-     else await reportWorkbook(filename,header,[],summary?[11,26,9,24,13,12,12,16,18,30]:[12,28,9,28,20,13,12,16,18],filename,
+     if(pdf)await exportPagedPdf([],period,"",false,{title:"حضور المواد",header,widths:summary?policy.compared?[6,14,5,12,7,7,7,9,11,14,8]:[6,15,5,13,8,7,7,10,12,17]:[7,19,6,16,13,9,8,10,12],filename,groups});
+     else await reportWorkbook(filename,header,[],summary?[11,26,9,24,13,12,12,16,18,30,...(policy.compared?[15]:[])]:[12,28,9,28,20,13,12,16,18],filename,
        groups.map(g=>({...g,title:g.title+" • الفصل "+g.cl+" • "+period})));
    }catch(e){E(e.message);}finally{B(false);}
  }
@@ -116,9 +122,19 @@ export default function TermReport({classes=[]}){
  {error&&<Alert severity="warning">{error}</Alert>}
  {from>to&&to&&<Alert severity="warning">راجع ترتيب شهور الترم</Alert>}
  {reports&&<>
+ <Alert sx={{my:1}} severity="info">
+ عدد الطلاب دون تكرار {uniqueCount(matched)} • {summary?"غائبون حسب الحصر":"غائبون بالسشنات"} {uniqueCount(matched.filter(r=>r.absent>0))}
+ {summary&&policy.compared&&<> • غائبون بالسشنات الفعلية {uniqueCount(matched.filter(r=>r.actualAbsent>0))} • الحد اليومي {policy.minimum} سشنات
+ <div>عمود الغياب الفعلي يعرض سشنات المادة المسجلة حتى لو لم يبلغ الغياب الحد اليومي. الدرجة هنا من الحصر. الشرطة تعني عدم توفر تسجيل صالح.</div></>}
+ </Alert>
+ {summary&&!policy.compared&&<Alert severity="warning">حدّث نشر Apps Script إلى V6.15 لعرض المقارنة. المتاح الآن بيانات الحصر فقط.</Alert>}
+ <Stack direction="row" spacing={1} sx={{my:1}}>
+ <Button disabled={busy} variant={filter==="all"?"contained":"outlined"} onClick={()=>setFilter("all")}>جميع الطلاب</Button>
+ <Button disabled={busy} variant={filter==="absent"?"contained":"outlined"} onClick={()=>setFilter("absent")}>الغائبون فقط ({uniqueCount(matched.filter(hasAbsence))})</Button>
+ </Stack>
  {missing.length>0&&<details><summary>لا توجد سجلات مطابقة لعدد {missing.length} من اختيارات المادة والفصل. اضغط للتفاصيل.</summary>{missing.join("، ")}</details>}
- {!groups.length?<Alert severity="info">لا توجد نتائج للاختيارات الحالية. راجع الفصول والمواد المحددة.</Alert>:<>
- <Typography sx={{mt:2}}>آخر تحميل {policy.loadedAt} • عدد الكشوف {groups.length} • عدد سجلات الطلاب {visible.length} • دون غياب ولهم تسجيل {visible.filter(r=>r.total>0&&!r.absent&&!r.conflicts?.length).length} • دون تسجيل {visible.filter(r=>!r.total&&!r.conflicts?.length).length}</Typography>
+ {!groups.length?<Alert severity="info">{filter==="absent"?"لا يوجد غياب مسجل للاختيارات الحالية.":"لا توجد نتائج للاختيارات الحالية. راجع الفصول والمواد المحددة."}</Alert>:<>
+ <Typography sx={{mt:2}}>آخر تحميل {policy.loadedAt} • عدد الكشوف {groups.length} • عدد سجلات الطلاب {visible.length} • دون غياب ولهم تسجيل {visible.filter(r=>r.total>0&&!hasAbsence(r)&&!r.conflicts?.length).length} • دون تسجيل {visible.filter(r=>!r.total&&!r.conflicts?.length).length}</Typography>
  {visible.some(r=>r.conflicts?.length>0)&&<Alert severity="warning">راجع الصفوف التي بها تواريخ متعارضة قبل اعتماد الدرجات.</Alert>}
  <Stack direction="row" useFlexGap sx={{gap:2,my:2,flexWrap:"wrap"}}>
  <Button variant="contained" color="success" disabled={busy} onClick={()=>download(false)}>Excel</Button>
