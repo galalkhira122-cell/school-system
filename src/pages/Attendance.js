@@ -1,3 +1,4 @@
+import ClassMonth from "./ClassMonth";
 import {reportWorkbook} from "./reportWorkbook";
 import {exportPagedPdf} from "./historicalPdf";
 import React,{ useEffect, useState, useRef } from "react";
@@ -473,8 +474,9 @@ function Attendance({ user }){
     return Number(month)>=9 ? startYear : startYear+1;
   }
 
+  const [wholeClass,setWholeClass]=useState(false);
   async function openDateEdit(){
-    if(!selectedClass){showMessage("اختر الفصل أولًا", "warning");return;}
+    setWholeClass(!selectedClass);
     const currentMonth=String(new Date().getMonth()+1).padStart(2,"0");
     setDateEditMonth(["09","10","11","12","01","02","03","04","05"].includes(currentMonth)?currentMonth:"09");
     setDateEditOpen(true);
@@ -483,6 +485,7 @@ function Attendance({ user }){
     setDateEditStudent(null);
     setDateEditSessions([]);
     setDateEditCandidates([]);
+    if(!selectedClass)return;
     setDateEditCandidatesBusy(true);
     try{
       const res=await callAPI("getStudents",{className:selectedClass,lang:"all",section:"all"});
@@ -1339,7 +1342,14 @@ function Attendance({ user }){
       </Box>
 
        <Dialog open={dateEditOpen} onClose={()=>!dateEditBusy && setDateEditOpen(false)} maxWidth="lg" fullWidth>
-         <DialogTitle>عرض وتعديل غياب الشهر — {selectedClass || "اختر الفصل أولًا"}</DialogTitle>
+         <DialogTitle>عرض وتعديل غياب الشهر</DialogTitle>
+         <Box sx={{display:"flex",gap:1,px:3,pb:2}}>
+           <Button disabled={dateEditBusy||!selectedClass} variant={!wholeClass?"contained":"outlined"} onClick={()=>setWholeClass(false)}>طالب واحد {selectedClass}</Button>
+           <Button disabled={dateEditBusy} variant={wholeClass?"contained":"outlined"} onClick={()=>setWholeClass(true)}>فصل كامل</Button>
+         </Box>
+         {wholeClass && user?.role?.trim().toLowerCase()==="admin" ?
+           <ClassMonth classes={classes} initialClass={selectedClass} user={user} initialMonth={academicYearForMonth(dateEditMonth)+"-"+dateEditMonth} close={()=>setDateEditOpen(false)} />
+           : <>
          <DialogContent>
            <Alert severity="info" style={{marginBottom:16}}>اختر الشهر والطالبة لعرض جميع أيام الغياب المسجلة من سبتمبر إلى مايو. يمكنك تعديل يوم واحد أو عدة أيام ثم حفظ كل التعديلات دفعة واحدة.</Alert>
            <Grid container spacing={2} style={{marginTop:4}}>
@@ -1394,6 +1404,7 @@ function Attendance({ user }){
            <Button disabled={dateEditBusy} onClick={()=>setDateEditOpen(false)}>إغلاق</Button>
            <Button variant="contained" color="success" disabled={dateEditBusy || !dateEditStudent || !dateEditSessions.length} onClick={saveDateEdit}>حفظ كل التعديلات المعروضة</Button>
          </DialogActions>
+         </>}
        </Dialog>
 
              <Dialog open={allAbsentOpen} onClose={()=>setAllAbsentOpen(false)} maxWidth="xl" fullWidth>
