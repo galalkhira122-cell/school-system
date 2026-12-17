@@ -475,24 +475,29 @@ function Attendance({ user }){
   }
 
   const [wholeClass,setWholeClass]=useState(false);
-  async function openDateEdit(){
+  const [monthClass,setMonthClass]=useState("");
+  const rosterRequest=useRef(0);
+  function openDateEdit(){
     setWholeClass(!selectedClass);
     const currentMonth=String(new Date().getMonth()+1).padStart(2,"0");
-    setDateEditMonth(["09","10","11","12","01","02","03","04","05"].includes(currentMonth)?currentMonth:"09");
+    setDateEditMonth(attendanceMonths.some(m=>m.value===currentMonth)?currentMonth:"09");
     setDateEditOpen(true);
-    setDateEditQuery("");
-    setDateEditSeat("");
-    setDateEditStudent(null);
-    setDateEditSessions([]);
-    setDateEditCandidates([]);
-    if(!selectedClass)return;
-    setDateEditCandidatesBusy(true);
+    chooseMonthClass(selectedClass||"");
+  }
+  async function chooseMonthClass(cls){
+    const request=++rosterRequest.current;
+    setMonthClass(cls);
+    setDateEditQuery("");setDateEditSeat("");setDateEditStudent(null);
+    setDateEditSessions([]);setDateEditCandidates([]);
+    setDateEditCandidatesBusy(Boolean(cls));
+    if(!cls)return;
     try{
-      const res=await callAPI("getStudents",{className:selectedClass,lang:"all",section:"all"});
-      if(!Array.isArray(res)) throw new Error(res?.error || "تعذر تحميل أسماء الطالبات");
-      setDateEditCandidates(res.map(s=>({seat:String(s.seat ?? "").trim(),name:String(s.name ?? "").trim()})).filter(s=>s.seat));
-    }catch(error){showMessage(error.message || "تعذر تحميل أسماء الطالبات", "error");}
-    finally{setDateEditCandidatesBusy(false);}
+      const res=await callAPI("getStudents",{className:cls,lang:"all",section:"all"});
+      if(request!==rosterRequest.current)return;
+      if(!Array.isArray(res))throw Error(res?.error||"تعذر تحميل قائمة الطلاب");
+      setDateEditCandidates(res.map(s=>({seat:String(s.seat??"").trim(),name:String(s.name??"").trim()})).filter(s=>s.seat));
+    }catch(e){if(request===rosterRequest.current)showMessage(e.message,"error");}
+    finally{if(request===rosterRequest.current)setDateEditCandidatesBusy(false);}
   }
 
   const matchingDateEditCandidates = dateEditQuery.trim()
@@ -502,7 +507,7 @@ function Attendance({ user }){
           normalizeStudentSearch(s.name).split(" ").some(part=>part.startsWith(q)) ||
           normalizeStudentSearch(s.seat).includes(q);
       })
-    : [];
+    : dateEditCandidates;
 
   function selectDateEditCandidate(student){
     setDateEditSeat(student.seat);
@@ -512,7 +517,7 @@ function Attendance({ user }){
   }
 
   async function loadDateEdit(){
-    if(!selectedClass || !dateEditSeat.trim() || !dateEditMonth){
+    if(!monthClass || !dateEditSeat.trim() || !dateEditMonth){
       showMessage("اختر الفصل والشهر والطالبة", "warning");return;
     }
     setDateEditBusy(true);
@@ -521,11 +526,11 @@ function Attendance({ user }){
     try{
       const year=academicYearForMonth(dateEditMonth);
       const res=await callAPI("getStudentMonthAttendanceEdit",{
-        seat:dateEditSeat.trim(),className:selectedClass,month:dateEditMonth,year
+        seat:dateEditSeat.trim(),className:monthClass,month:dateEditMonth,year
       });
       if(!res || !res.success) throw new Error(res?.error || res?.message || "تعذر تحميل غياب الشهر");
       const selectedCandidate=dateEditCandidates.find(s=>String(s.seat)===String(dateEditSeat.trim()));
-      setDateEditStudent({seat:dateEditSeat.trim(),name:selectedCandidate?.name || dateEditQuery.split(" — ")[0] || "",className:selectedClass});
+      setDateEditStudent({seat:dateEditSeat.trim(),name:selectedCandidate?.name || dateEditQuery.split(" — ")[0] || "",className:monthClass});
       const grouped={};
       (Array.isArray(res.records)?res.records:[]).forEach(r=>{
         const date=String(r.date||"");
@@ -539,7 +544,7 @@ function Attendance({ user }){
       const days=Object.keys(grouped)
         .sort()
         .map(date=>({date,sessions:grouped[date]}))
-        .filter(day=>day.sessions.some(session=>isAbsentStatus(session.status)));
+        .filter(day=>day.sessions.some(session=>isAbsentStatus(session.status)||session.medical||/مرض[يى]/.test(session.status)));
       setDateEditSessions(days);
       if(!days.length) showMessage("لا توجد أيام غياب مسجلة لهذا الشهر في حصر الغياب","info");
     }catch(error){showMessage("فشل تحميل غياب الشهر: " + (error?.message || String(error)),"error");}
@@ -1344,30 +1349,34 @@ function Attendance({ user }){
        <Dialog open={dateEditOpen} onClose={()=>!dateEditBusy && setDateEditOpen(false)} maxWidth="lg" fullWidth>
          <DialogTitle>عرض وتعديل غياب الشهر</DialogTitle>
          <Box sx={{display:"flex",gap:1,px:3,pb:2}}>
-           <Button disabled={dateEditBusy||!selectedClass} variant={!wholeClass?"contained":"outlined"} onClick={()=>setWholeClass(false)}>طالب واحد {selectedClass}</Button>
+           <Button disabled={dateEditBusy} variant={!wholeClass?"contained":"outlined"} onClick={()=>setWholeClass(false)}>طالب واحد</Button>
            <Button disabled={dateEditBusy} variant={wholeClass?"contained":"outlined"} onClick={()=>setWholeClass(true)}>فصل كامل</Button>
          </Box>
          {wholeClass && user?.role?.trim().toLowerCase()==="admin" ?
-           <ClassMonth classes={classes} initialClass={selectedClass} user={user} initialMonth={academicYearForMonth(dateEditMonth)+"-"+dateEditMonth} close={()=>setDateEditOpen(false)} />
+           <ClassMonth classes={classes} initialClass={monthClass} onClassChange={chooseMonthClass} user={user} initialMonth={academicYearForMonth(dateEditMonth)+"-"+dateEditMonth} close={()=>setDateEditOpen(false)} />
            : <>
          <DialogContent>
-           <Alert severity="info" style={{marginBottom:16}}>اختر الشهر والطالبة لعرض جميع أيام الغياب المسجلة من سبتمبر إلى مايو. يمكنك تعديل يوم واحد أو عدة أيام ثم حفظ كل التعديلات دفعة واحدة.</Alert>
+           <Alert severity="info" style={{marginBottom:16}}>اختر الفصل والشهر ثم اختر الطالب من القائمة أو ابحث بالاسم أو رقم الجلوس. يمكنك تعديل يوم واحد أو عدة أيام ثم حفظ كل التعديلات دفعة واحدة.</Alert>
            <Grid container spacing={2} style={{marginTop:4}}>
              <Grid item xs={12} md={4}>
                <FormControl fullWidth>
-                 <Select value={dateEditMonth} onChange={e=>{setDateEditMonth(e.target.value);setDateEditStudent(null);setDateEditSessions([]);}} displayEmpty>
+                 <Select disabled={dateEditBusy} value={monthClass} displayEmpty onChange={e=>chooseMonthClass(e.target.value)} sx={{mb:1}}>
+                   <MenuItem value="">اختر الفصل</MenuItem>
+                   {classes.map(c=><MenuItem key={c} value={c}>{c}</MenuItem>)}
+                 </Select></FormControl><FormControl fullWidth>
+                 <Select disabled={dateEditBusy} value={dateEditMonth} onChange={e=>{setDateEditMonth(e.target.value);setDateEditStudent(null);setDateEditSessions([]);}} displayEmpty>
                    {attendanceMonths.map(m=><MenuItem key={m.value} value={m.value}>{m.label} {academicYearForMonth(m.value)}</MenuItem>)}
                  </Select>
                </FormControl>
              </Grid>
              <Grid item xs={12} md={8}>
-               <TextField fullWidth label="بحث برقم الجلوس أو اسم الطالبة" value={dateEditQuery}
+               <TextField fullWidth disabled={!monthClass||dateEditBusy} label="بحث برقم الجلوس أو اسم الطالب" value={dateEditQuery}
                  onChange={e=>{setDateEditQuery(e.target.value);setDateEditSeat("");setDateEditStudent(null);setDateEditSessions([]);}}
                  helperText={dateEditSeat ? "تم اختيار رقم الجلوس: " + dateEditSeat : "اكتب أول الاسم أو جزءًا منه أو رقم الجلوس، ثم اختر الطالبة من النتائج"} />
              </Grid>
            </Grid>
            {dateEditCandidatesBusy && <Alert severity="info" style={{marginTop:12}}>جارٍ تحميل أسماء الطالبات...</Alert>}
-           {!dateEditCandidatesBusy && dateEditQuery.trim() && !dateEditSeat && (
+           {!dateEditCandidatesBusy && monthClass && !dateEditSeat && (
              <Paper variant="outlined" style={{marginTop:12,maxHeight:240,overflowY:"auto"}}>
                {matchingDateEditCandidates.length === 0 ? <Alert severity="warning">لا توجد نتائج مطابقة.</Alert> : matchingDateEditCandidates.map((candidate,index)=>(
                  <Button key={candidate.seat+"-"+index} fullWidth style={{justifyContent:"flex-start",textAlign:"right",padding:12}} onClick={()=>selectDateEditCandidate(candidate)}>
@@ -1384,11 +1393,11 @@ function Attendance({ user }){
            {dateEditStudent && dateEditSessions.length===0 && <Alert severity="warning">لا توجد أيام مسجلة لهذا الشهر.</Alert>}
            {dateEditSessions.map((day,dayIndex)=>(
              <Paper key={day.date} elevation={2} style={{padding:14,marginBottom:14,borderRadius:14}}>
-               <Typography style={{fontWeight:"bold",fontSize:17,marginBottom:10}}>📅 {day.date} — الغياب: {day.sessions.filter(s=>s.status==="غ").length} جلسة</Typography>
+               <Typography style={{fontWeight:"bold",fontSize:17,marginBottom:10}}>{day.sessions.some(s=>s.medical||/مرض[يى]/.test(s.status))&&<span style={{background:"#1255ba",color:"white",fontSize:22,fontWeight:900,borderRadius:6,padding:"0 10px"}}>م · مرضي</span>} 📅 {day.date} — الغياب: {day.sessions.filter(s=>s.status==="غ").length} جلسة</Typography>
                <Grid container spacing={2}>
                  {day.sessions.map((s,sessionIndex)=>(
                    <Grid item xs={12} sm={6} md={4} key={day.date+"-"+s.colIndex}>
-                     <Paper variant="outlined" style={{padding:10,borderRadius:10,background:s.status==="غ"?"#ffebee":s.status==="ح"?"#e8f5e9":s.status==="مرضي"?"#fff3e0":"#f8fafc"}}>
+                     <Paper variant="outlined" style={{padding:10,borderRadius:10,background:s.status==="غ"?"#ffebee":s.status==="ح"?"#e8f5e9":/مرض[يى]/.test(s.status)?"#dbeafe":"#f8fafc"}}>
                        <Typography style={{fontWeight:"bold",marginBottom:7}}>{s.sessionName || "Session"}</Typography>
                        <FormControl fullWidth><Select value={s.status || ""} disabled={dateEditBusy} onChange={e=>updateMonthEditStatus(dayIndex,sessionIndex,e.target.value)} displayEmpty>
                          <MenuItem value="">فارغ</MenuItem><MenuItem value="ح">حاضر</MenuItem><MenuItem value="غ">غائب</MenuItem><MenuItem value="مرضي">مرضي</MenuItem>
